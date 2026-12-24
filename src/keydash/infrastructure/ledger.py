@@ -14,9 +14,11 @@ CREATE TABLE IF NOT EXISTS keys (
     project TEXT, mask TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS requests (
-    id TEXT PRIMARY KEY, key_id TEXT NOT NULL REFERENCES keys(id),
+    id TEXT NOT NULL, key_id TEXT NOT NULL REFERENCES keys(id),
     model TEXT NOT NULL, instant TEXT NOT NULL,
-    inputs INTEGER, outputs INTEGER, cost INTEGER
+    inputs INTEGER, outputs INTEGER, cost INTEGER,
+    provider TEXT NOT NULL, project TEXT NOT NULL,
+    PRIMARY KEY (provider, project, id)
 ) STRICT;
 """
 
@@ -51,8 +53,12 @@ class Ledger:
         usage = entry.usage
         with self._connect() as db:
             db.execute(
-                """INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO NOTHING""",
+                """INSERT INTO requests VALUES (
+                    ?, ?, ?, ?, ?, ?, ?,
+                    (SELECT provider FROM keys WHERE id = ?2),
+                    (SELECT coalesce(project, '') FROM keys WHERE id = ?2)
+                )
+                ON CONFLICT(provider, project, id) DO NOTHING""",
                 (
                     entry.id,
                     entry.key.id,

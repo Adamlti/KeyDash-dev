@@ -3,6 +3,7 @@
 import socket
 from datetime import UTC, datetime
 from decimal import Decimal
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from keydash.adapters.fake import FakeAdapter, canned
 from keydash.application.accounting import PricingService
 from keydash.application.services import MODEL, KeyService, UsageService
-from keydash.domain import Price
+from keydash.domain import Price, RequestId
 from keydash.infrastructure import key_store
 from keydash.infrastructure.http import DEMO_URL, OfflineHTTP, mock_transport
 from keydash.infrastructure.ledger import Ledger
@@ -94,7 +95,15 @@ def rig(tmp_path):
 
     http = OfflineHTTP(mock_transport(handle))
     adapter = FakeAdapter(http)
-    usage = UsageService(keys, ledger, adapter, rates, lambda: clock)
+    sequence = count(1)
+    usage = UsageService(
+        keys,
+        ledger,
+        adapter,
+        rates,
+        lambda: clock,
+        lambda: RequestId(f"fixture-request-{next(sequence)}"),
+    )
     state = SimpleNamespace(
         ledger=ledger,
         keys=keys,

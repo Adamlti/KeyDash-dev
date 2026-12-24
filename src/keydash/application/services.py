@@ -18,13 +18,17 @@ from keydash.domain import (
     Store,
     Totals,
 )
-from keydash.infrastructure.redaction import report
+from keydash.infrastructure.redaction import contains_credential, report
 
 MODEL = "demo-v1"
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _new_request_id() -> RequestId:
+    return RequestId(uuid4().hex)
 
 
 class KeyService:
@@ -38,6 +42,10 @@ class KeyService:
         self._history = history
         self.capture = capture
 
+    @staticmethod
+    def safe_text(text: str) -> bool:
+        return not contains_credential(text)
+
     def add(
         self,
         name: str,
@@ -47,7 +55,7 @@ class KeyService:
     ) -> KeyRef:
         label = name.strip()
         project = project.strip() if project else None
-        if not label or "test-key-not-real-" in label:
+        if not label or not self.safe_text(label) or not self.safe_text(project or ""):
             message = "Enter a name separate from the key."
             raise InputError(message)
         if provider == "Gemini" and not project:
@@ -84,12 +92,14 @@ class UsageService:
         provider: ProviderAdapter,
         pricing: PricingService,
         clock: Callable[[], datetime] = _now,
+        new_request_id: Callable[[], RequestId] = _new_request_id,
     ) -> None:
         self._keys = keys
         self._history = history
         self._provider = provider
         self._pricing = pricing
         self._clock = clock
+        self._new_request_id = new_request_id
 
     def _entries(self, identity: KeyId) -> list[LedgerEntry]:
         return [row for row in self._history.entries() if row.key.id == identity]
@@ -102,10 +112,14 @@ class UsageService:
 
     def test_prompt(self, key_id: KeyId, prompt: str) -> Card | Failure:
         key = self._keys.resolve(key_id)
-        if not prompt.strip() or key.provider != "Fake":
+        if (
+            not prompt.strip()
+            or not self._keys.safe_text(prompt)
+            or key.provider != "Fake"
+        ):
             message = "Enter a test prompt for a demo key."
             raise InputError(message)
-        request = Prompt(RequestId(uuid4().hex), MODEL, prompt)
+        request = Prompt(self._new_request_id(), MODEL, prompt)
         secret = self._keys.credential(key_id)
         at = self._clock()
         result = self._provider.test_prompt(request, secret)

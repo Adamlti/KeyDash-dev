@@ -8,8 +8,17 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from keydash.application.accounting import QuotaService
 from keydash.application.services import MODEL
-from keydash.domain import Card, Failure, Prompt, RequestId, StoreError, Usage
+from keydash.domain import (
+    Card,
+    Failure,
+    LedgerEntry,
+    Prompt,
+    RequestId,
+    StoreError,
+    Usage,
+)
 from keydash.infrastructure.http import (
     DEMO_URL,
     OfflineHTTP,
@@ -86,6 +95,7 @@ def test_fake_prompt_records_one_row(rig, secret, sample):
     assert reopened.keys() == [key]
     (row,) = reopened.entries()
     assert row.id and row.at == rig.clock
+    assert row.id == RequestId("fixture-request-1")
     assert row.key.id == key.id and row.model == MODEL
     assert row.usage == Usage(128, 32) and row.cost == expected_cost
     reopened.record(row)
@@ -93,6 +103,25 @@ def test_fake_prompt_records_one_row(rig, secret, sample):
     assert rig.usage.daily(key.id, rig.clock.tzinfo)[rig.clock.date()] == result.totals
     data = rig.ledger.path.read_bytes()
     assert sample.encode() not in data and prompt.encode() not in data
+
+
+def test_ledger_deduplicates_requests_within_each_gemini_project(rig, secret):
+    first = rig.keys.add("First", "Gemini", secret, "alpha")
+    second = rig.keys.add("Second", "Gemini", secret, "alpha")
+    other = rig.keys.add("Other", "Gemini", secret, "beta")
+    shared = RequestId("shared")
+    for key in (first, second, other, other):
+        rig.ledger.record(
+            LedgerEntry(shared, key, MODEL, rig.clock, Usage(1, 1), 1),
+        )
+    reopened = Ledger(rig.ledger.path)
+    assert [(row.key, row.id) for row in reopened.entries()] == [
+        (first, shared),
+        (other, shared),
+    ]
+    quota = QuotaService(reopened)
+    assert quota.count("alpha", rig.clock.date()) == 1
+    assert quota.count("beta", rig.clock.date()) == 1
 
 
 @pytest.mark.parametrize(

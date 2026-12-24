@@ -40,6 +40,7 @@ class Failure(StrEnum):
     MALFORMED = "The provider returned an unreadable response."
     UNAVAILABLE = "The provider could not complete the request."
     BLOCKED = "Destination or redirect blocked."
+    STORAGE = "Cannot read the key. Check Windows Credential Manager."
     LOCAL = "Could not complete the local operation."
 
 
