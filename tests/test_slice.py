@@ -8,11 +8,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from keydash.adapters.fake import canned
 from keydash.application.accounting import QuotaService
 from keydash.application.services import MODEL
 from keydash.domain import (
     Card,
     Failure,
+    InputError,
     LedgerEntry,
     Prompt,
     RequestId,
@@ -27,6 +29,7 @@ from keydash.infrastructure.http import (
 )
 from keydash.infrastructure.key_store import capture
 from keydash.infrastructure.ledger import Ledger
+from keydash.main import services
 
 REQUEST = Prompt(RequestId("one"), MODEL, "hello")
 GOLDEN = Path(__file__).parent / "fixtures" / "responses.json"
@@ -95,6 +98,64 @@ def test_keyring_failure_stops_operation(rig, vault, secret, sample, operation):
     assert sample.encode() not in rig.ledger.path.read_bytes()
     assert sample not in "".join(traceback.format_exception(raised.value))
     assert raised.value.__context__ is None
+
+
+def test_provider_rejected_before_any_storage(rig, secret, sample, vault):
+    vault.fail = "save"
+    for provider in (sample, "Unknown", "Fake "):
+        with pytest.raises(InputError, match="provider") as error:
+            rig.keys.add("Demo", provider, secret)
+        assert sample not in str(error.value)
+    assert not vault.values and not rig.keys.keys()
+    assert sample.encode() not in rig.ledger.path.read_bytes()
+
+
+def test_shipped_services_use_selected_credential(tmp_path, monkeypatch, sample):
+    transport = type(mock_transport(canned))
+    original = transport.handle_request
+    other = "test-key-not-real-0002"
+    expected = iter((other, sample))
+    matches: list[bool] = []
+
+    def inspect_header(instance, request):
+        matches.append(request.headers.get_list("X-API-Key") == [next(expected)])
+        return original(instance, request)
+
+    monkeypatch.setattr(transport, "handle_request", inspect_header)
+    keys, usage = services(tmp_path / "demo.db")
+    first = keys.add("First", "Fake", keys.capture(lambda: sample, lambda: None))
+    second = keys.add("Second", "Fake", keys.capture(lambda: other, lambda: None))
+    expected_cost = 320
+    for key in (second, first):
+        card = usage.test_prompt(key.id, "hello")
+        assert isinstance(card, Card) and card.key == key
+        assert card.totals.requests == 1 and card.totals.cost == expected_cost
+    assert matches == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "outputs", "cost"),
+    [(4, 0, 5), (0, 1, 5)],
+)
+def test_shipped_token_rates(tmp_path, monkeypatch, secret, inputs, outputs, cost):
+    body = json.dumps({"usage": {"inputs": inputs, "outputs": outputs}}).encode()
+    monkeypatch.setattr("keydash.adapters.fake.canned", lambda *_: Reply(200, body))
+    keys, usage = services(tmp_path / "demo.db")
+    key = keys.add("Demo", "Fake", secret)
+    result = usage.test_prompt(key.id, "hello")
+    assert isinstance(result, Card) and result.totals.cost == cost
+
+
+def test_transport_exception_is_scrubbed_and_not_recorded(rig, secret, sample, caplog):
+    def unreachable(*_args):
+        raise OSError(sample)
+
+    rig.respond = unreachable
+    key = rig.keys.add("Demo", "Fake", secret)
+    result = rig.usage.test_prompt(key.id, "hello")
+    assert result is Failure.UNAVAILABLE
+    assert sample not in caplog.text + str(result)
+    assert rig.calls == [DEMO_URL] and not rig.ledger.entries()
 
 
 def test_fake_prompt_records_one_row(rig, secret, sample):

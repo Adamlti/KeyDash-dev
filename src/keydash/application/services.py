@@ -13,6 +13,7 @@ from keydash.domain import (
     KeyRef,
     LedgerEntry,
     Prompt,
+    RecordedWithoutCard,
     RequestId,
     Secret,
     Store,
@@ -21,6 +22,7 @@ from keydash.domain import (
 from keydash.infrastructure.redaction import contains_credential, report
 
 MODEL = "demo-v1"
+PROVIDERS = frozenset({"Fake", "Gemini", "OpenAI", "Anthropic", "Custom"})
 
 
 def _now() -> datetime:
@@ -53,6 +55,9 @@ class KeyService:
         secret: Secret,
         project: str | None = None,
     ) -> KeyRef:
+        if provider not in PROVIDERS:
+            message = "Choose a supported provider."
+            raise InputError(message)
         label = name.strip()
         project = project.strip() if project else None
         if not label or not self.safe_text(label) or not self.safe_text(project or ""):
@@ -110,7 +115,11 @@ class UsageService:
     def card(self, key_id: KeyId) -> Card:
         return Card(self._keys.resolve(key_id), totals(self._entries(key_id)))
 
-    def test_prompt(self, key_id: KeyId, prompt: str) -> Card | Failure:
+    def test_prompt(
+        self,
+        key_id: KeyId,
+        prompt: str,
+    ) -> Card | RecordedWithoutCard | Failure:
         key = self._keys.resolve(key_id)
         if (
             not prompt.strip()
@@ -130,4 +139,8 @@ class UsageService:
         self._history.record(
             LedgerEntry(request.id, key, request.model, at, result.usage, cost),
         )
-        return self.card(key_id)
+        # A read error after the commit must never invite another submission.
+        try:
+            return self.card(key_id)
+        except Exception:
+            return RecordedWithoutCard(key_id, request.id)

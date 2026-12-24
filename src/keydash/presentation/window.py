@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from keydash.application.services import MODEL, KeyService, UsageService
-from keydash.domain import Card, Failure, KeyId, KeyRef, StoreError
+from keydash.domain import Card, Failure, KeyId, KeyRef, RecordedWithoutCard, StoreError
 from keydash.presentation.dialog import AddDialog
 from keydash.presentation.style import STYLE, label, mark
 
@@ -84,6 +84,8 @@ class Dashboard(QWidget):
         super().__init__()
         self.keys = keys
         self.usage = usage
+        self._loaded_id: KeyId | None = None
+        self._pending_totals: set[KeyId] = set()
         self.dialog = AddDialog(keys, self)
         self.dialog.added.connect(self.select_key)
         self.setObjectName("dashboard")
@@ -119,7 +121,7 @@ class Dashboard(QWidget):
         self.selector = QComboBox()
         self.selector.setMaximumWidth(300)
         self.selector.hide()
-        self.selector.currentIndexChanged.connect(self._switch)
+        self.selector.currentIndexChanged.connect(self._refresh)
         row.addWidget(self.selector)
         self.add = QPushButton("+  Add key")
         self.add.setObjectName("secondary")
@@ -179,6 +181,10 @@ class Dashboard(QWidget):
         self.send = QPushButton("Run test  →")
         self.send.clicked.connect(self._send)
         row.addWidget(self.send)
+        self.refresh = QPushButton("Refresh totals")
+        self.refresh.clicked.connect(self._refresh)
+        self.refresh.hide()
+        row.addWidget(self.refresh)
         layout.addLayout(row)
         self.status = label("", "status")
         layout.addWidget(self.status)
@@ -199,13 +205,43 @@ class Dashboard(QWidget):
         self.empty.hide()
         self.panel.show()
 
-    @Slot(int)
-    def _switch(self, index: int) -> None:
+    def _clear_card(self) -> None:
+        self._loaded_id = None
         self.prompt.clear()
         self.status.clear()
-        self._display(self.usage.card(self.selector.itemData(index)))
+        self.name.clear()
+        self.key_mask.clear()
+        for metric in (self.requests, self.inputs, self.outputs, self.spend):
+            metric.setText("—")
+        self.send.setEnabled(False)
+        self.prompt.setEnabled(False)
+
+    def _show_unavailable(self) -> None:
+        self.name.setText("Totals unavailable")
+        self.send.hide()
+        self.refresh.show()
+        if self.selector.currentData() in self._pending_totals:
+            self.status.setText("Test recorded. Refresh totals without sending again.")
+        else:
+            self.status.setText("Could not load this key. Refresh to try again.")
+
+    @Slot()
+    def _refresh(self) -> None:
+        self._clear_card()
+        try:
+            card = self.usage.card(self.selector.currentData())
+        except Exception:
+            self._show_unavailable()
+        else:
+            self._display(card)
 
     def _display(self, card: Card) -> None:
+        self._loaded_id = card.key.id
+        self._pending_totals.discard(card.key.id)
+        self.refresh.hide()
+        self.send.show()
+        self.send.setEnabled(True)
+        self.prompt.setEnabled(True)
         self.name.setText(card.key.name)
         self.key_mask.setText(card.key.mask)
         counts = card.totals.usage
@@ -221,7 +257,11 @@ class Dashboard(QWidget):
 
     @Slot()
     def _send(self) -> None:
-        if not self.send.isEnabled():
+        if (
+            not self.send.isEnabled()
+            or self._loaded_id is None
+            or self._loaded_id != self.selector.currentData()
+        ):
             return
         if not self.keys.safe_text(self.prompt.text()):
             self.prompt.clear()
@@ -232,16 +272,20 @@ class Dashboard(QWidget):
             return
         self._busy(True)
         self.status.setText("Running offline…")
-        job = _PromptJob(self.usage, self.selector.currentData(), self.prompt.text())
+        job = _PromptJob(self.usage, self._loaded_id, self.prompt.text())
         job.complete.ready.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
     @Slot(object)
-    def _finish(self, result: Card | Failure) -> None:
+    def _finish(self, result: Card | RecordedWithoutCard | Failure) -> None:
         self._busy(False)
         if isinstance(result, Card):
             self._display(result)
             self.status.setText("✓   Test complete. Usage recorded locally.")
+        elif isinstance(result, RecordedWithoutCard):
+            self._pending_totals.add(result.key_id)
+            self._clear_card()
+            self._show_unavailable()
         else:
             self.status.setText(result.value)
 

@@ -106,6 +106,75 @@ def test_card_shows_unknown_instead_of_zero(window, rig, qtbot, sample):
     assert window.spend.text() == "Unknown"
 
 
+def test_failed_switch_clears_card(window, rig, qtbot, sample, monkeypatch):
+    add_key(window, sample)
+    add_key(window, "test-key-not-real-0002", "Other")
+    run_prompt(window, qtbot)
+    assert window.spend.text() == "$0.000320"
+
+    def fail_read():
+        raise OSError(sample)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.ledger, "entries", fail_read)
+        window.selector.setCurrentIndex(0)
+        assert window.name.text() == "Totals unavailable"
+        assert not window.key_mask.text() and not window.prompt.text()
+        assert window.requests.text() == window.spend.text() == "—"
+        assert window.inputs.text() == window.outputs.text() == "—"
+        assert not window.send.isEnabled() and not window.prompt.isEnabled()
+        assert window.refresh.isVisible()
+        assert "Could not load" in window.status.text()
+        assert sample not in rendered_text(window)
+        window.send.click()
+        window.refresh.click()
+        assert not window.send.isEnabled()
+    window.refresh.click()
+    assert window.name.text() == "Research sandbox"
+    assert window.key_mask.text() == "•••0001"
+    assert window.requests.text() == "0" and window.spend.text() == "$0.000000"
+    assert window.send.isEnabled() and window.prompt.isEnabled()
+    assert len(rig.calls) == len(rig.ledger.entries()) == 1
+
+
+def test_refresh_does_not_resend(window, rig, qtbot, sample, monkeypatch):
+    add_key(window, sample)
+
+    def fail_read():
+        raise OSError(sample)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.ledger, "entries", fail_read)
+        window.prompt.setText("Run once")
+        window.send.click()
+        qtbot.waitUntil(window.refresh.isVisible, timeout=5000)
+        assert "Test recorded" in window.status.text()
+        assert window.spend.text() == "—" and not window.prompt.text()
+        assert not window.send.isEnabled() and not window.prompt.isEnabled()
+        window.send.click()
+        window.refresh.click()
+        assert "Test recorded" in window.status.text()
+        assert sample not in rendered_text(window)
+    window.refresh.click()
+    assert window.send.isEnabled() and not window.refresh.isVisible()
+    assert not window.prompt.text() and not window.status.text()
+    assert window.requests.text() == "1" and window.spend.text() == "$0.000320"
+    assert len(rig.calls) == len(rig.ledger.entries()) == 1
+
+
+def test_write_failure_never_claims_success(window, rig, qtbot, sample, monkeypatch):
+    add_key(window, sample)
+
+    def fail_write(_entry):
+        raise OSError(sample)
+
+    monkeypatch.setattr(rig.ledger, "record", fail_write)
+    run_prompt(window, qtbot)
+    assert window.status.text() == Failure.LOCAL.value
+    assert not window.refresh.isVisible() and not rig.ledger.entries()
+    assert sample not in rendered_text(window)
+
+
 def test_canary_absent_from_logs_tracebacks_and_ui(
     window,
     rig,

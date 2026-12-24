@@ -147,6 +147,14 @@ class Card:
     totals: Totals
 
 
+@dataclass(frozen=True, slots=True)
+class RecordedWithoutCard:
+    """The ledger committed this request, but its updated totals could not load."""
+
+    key_id: KeyId
+    request_id: RequestId
+
+
 class Store(Protocol):
     def save(self, identity: KeyId, secret: Secret) -> None: ...
     def load(self, identity: KeyId) -> Secret: ...
