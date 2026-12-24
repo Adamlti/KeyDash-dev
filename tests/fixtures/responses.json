@@ -1,0 +1,9 @@
+[
+  ["success", 200, "{\"usage\":{\"inputs\":37,\"outputs\":4}}", null],
+  ["unauthorized", 401, "{\"message\":\"untrusted detail\"}", "INVALID"],
+  ["rate limited", 429, "{}", "LIMITED"],
+  ["malformed", 200, "{", "MALFORMED"],
+  ["negative tokens", 200, "{\"usage\":{\"inputs\":-1,\"outputs\":0}}", "MALFORMED"],
+  ["missing usage", 200, "{}", null],
+  ["unavailable", 503, "{}", "UNAVAILABLE"]
+]

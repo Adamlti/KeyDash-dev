@@ -1,0 +1,96 @@
+"""SQLite metadata and immutable request history. One connection per operation."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from keydash.domain import KeyId, KeyRef, LedgerEntry, RequestId, Usage
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS keys (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL,
+    project TEXT, mask TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS requests (
+    id TEXT PRIMARY KEY, key_id TEXT NOT NULL REFERENCES keys(id),
+    model TEXT NOT NULL, instant TEXT NOT NULL,
+    inputs INTEGER, outputs INTEGER, cost INTEGER
+) STRICT;
+"""
+
+
+class Ledger:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        with self._connect() as db:
+            db.executescript(_SCHEMA)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            yield db
+
+    def register(self, key: KeyRef) -> None:
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO keys VALUES (?, ?, ?, ?, ?)",
+                (key.id, key.name, key.provider, key.project, key.mask),
+            )
+
+    def keys(self) -> list[KeyRef]:
+        with self._connect() as db:
+            return [
+                KeyRef(KeyId(row[0]), *row[1:])
+                for row in db.execute("SELECT * FROM keys ORDER BY rowid")
+            ]
+
+    def record(self, entry: LedgerEntry) -> None:
+        usage = entry.usage
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING""",
+                (
+                    entry.id,
+                    entry.key.id,
+                    entry.model,
+                    entry.at.astimezone(UTC).isoformat(),
+                    usage.inputs if usage else None,
+                    usage.outputs if usage else None,
+                    entry.cost,
+                ),
+            )
+
+    def entries(self) -> list[LedgerEntry]:
+        with self._connect() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                """SELECT r.id, r.model, r.instant, r.inputs, r.outputs, r.cost,
+                k.id AS key_id, k.name, k.provider, k.project, k.mask
+                FROM requests r JOIN keys k ON k.id = r.key_id ORDER BY r.rowid""",
+            )
+            return [_entry(row) for row in rows]
+
+
+def _entry(row: sqlite3.Row) -> LedgerEntry:
+    key = KeyRef(
+        KeyId(row["key_id"]),
+        row["name"],
+        row["provider"],
+        row["project"],
+        row["mask"],
+    )
+    usage = None
+    if row["inputs"] is not None:
+        usage = Usage(row["inputs"], row["outputs"])
+    return LedgerEntry(
+        RequestId(row["id"]),
+        key,
+        row["model"],
+        datetime.fromisoformat(row["instant"]),
+        usage,
+        row["cost"],
+    )

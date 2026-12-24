@@ -1,0 +1,159 @@
+"""Values shared between the desktop, services and their ports."""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import NewType, Protocol
+
+KeyId = NewType("KeyId", str)
+RequestId = NewType("RequestId", str)
+
+
+class Secret(ABC):
+    __slots__ = ()
+
+    @abstractmethod
+    def reveal(self) -> str: ...
+
+    @abstractmethod
+    def __repr__(self) -> str: ...
+
+    def __reduce__(self) -> tuple[object, ...]:
+        message = "Credentials cannot be serialized."
+        raise TypeError(message)
+
+
+class StoreError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Check Windows Credential Manager. Storage unavailable.")
+
+
+class InputError(ValueError):
+    """Safe validation message suitable for display."""
+
+
+class Failure(StrEnum):
+    INVALID = "Invalid key. Check the demo credential."
+    LIMITED = "Request limit reached. Try again later."
+    MALFORMED = "The provider returned an unreadable response."
+    UNAVAILABLE = "The provider could not complete the request."
+    BLOCKED = "Destination or redirect blocked."
+    LOCAL = "Could not complete the local operation."
+
+
+@dataclass(frozen=True, slots=True)
+class KeyRef:
+    id: KeyId
+    name: str
+    provider: str
+    project: str | None
+    mask: str
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    inputs: int
+    outputs: int
+
+    def __post_init__(self) -> None:
+        for count in (self.inputs, self.outputs):
+            if type(count) is not int or count < 0:
+                message = "Token counts must be nonnegative integers."
+                raise ValueError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class Prompt:
+    id: RequestId
+    model: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class PromptResult:
+    usage: Usage | None = None
+    failure: Failure | None = None
+
+
+def _validate_amount(at: datetime, amount: int | None) -> None:
+    if at.utcoffset() is None:
+        message = "A timezone is required."
+        raise ValueError(message)
+    if amount is not None and (type(amount) is not int or amount < 0):
+        message = "Amounts must be nonnegative integer micro-dollars."
+        raise ValueError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEntry:
+    id: RequestId
+    key: KeyRef
+    model: str
+    at: datetime
+    usage: Usage | None
+    cost: int | None
+
+    def __post_init__(self) -> None:
+        _validate_amount(self.at, self.cost)
+        if self.usage is None and self.cost is not None:
+            message = "Unknown usage cannot have a known cost."
+            raise ValueError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class Price:
+    inputs: Decimal
+    outputs: Decimal
+
+    def __post_init__(self) -> None:
+        for rate in (self.inputs, self.outputs):
+            if not isinstance(rate, Decimal) or not rate.is_finite() or rate < 0:
+                message = "Rates must be finite nonnegative decimals."
+                raise ValueError(message)
+
+
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    at: datetime
+    amount: int
+
+    def __post_init__(self) -> None:
+        _validate_amount(self.at, self.amount)
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    anchor: Anchor
+    amount: int | None
+
+    @property
+    def label(self) -> str:
+        return f"Estimated since {self.anchor.at.date().isoformat()}"
+
+
+@dataclass(frozen=True, slots=True)
+class Totals:
+    requests: int
+    usage: Usage | None
+    cost: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Card:
+    key: KeyRef
+    totals: Totals
+
+
+class Store(Protocol):
+    def save(self, identity: KeyId, secret: Secret) -> None: ...
+    def load(self, identity: KeyId) -> Secret: ...
+    def remove(self, identity: KeyId) -> None: ...
+
+
+class History(Protocol):
+    def register(self, key: KeyRef) -> None: ...
+    def keys(self) -> list[KeyRef]: ...
+    def record(self, entry: LedgerEntry) -> None: ...
+    def entries(self) -> list[LedgerEntry]: ...
