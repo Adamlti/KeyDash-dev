@@ -319,3 +319,40 @@ def test_independent_metadata_failure_compensates_credential_write(vault, secret
         keys.add("fixture", "Fake", secret)
 
     assert not vault.values
+
+
+def test_independent_httpx_exception_is_unavailable_after_one_dispatch(
+    monkeypatch, caplog,
+):
+    caplog.set_level(0)
+    credential = "test-key-not-real-8246"
+    selected_secret = capture(lambda: credential, lambda: None)
+    calls = []
+
+    def respond(url, authenticated):
+        assert url == DEMO_URL
+        assert authenticated is True
+        calls.append((url, authenticated))
+        return Reply(503, credential.encode())
+
+    transport = mock_transport(respond)
+    handle_request = transport.handle_request
+
+    def raise_status_error(request):
+        response = handle_request(request)
+        response.request = request
+        response.raise_for_status()
+        pytest.fail("Synthetic 503 did not raise an HTTPX exception")
+
+    monkeypatch.setattr(transport, "handle_request", raise_status_error)
+    result = FakeAdapter(OfflineHTTP(transport)).test_prompt(
+        prompt(), selected_secret,
+    )
+
+    assert result.failure == Failure.UNAVAILABLE
+    assert result.usage is None
+    assert calls == [(DEMO_URL, True)]
+    diagnostics = (str(result), repr(result), caplog.text)
+    for diagnostic in diagnostics:
+        assert credential not in diagnostic
+        assert PROMPT_TEXT not in diagnostic
