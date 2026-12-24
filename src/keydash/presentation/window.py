@@ -7,6 +7,7 @@ from PySide6.QtCore import (
     QStandardPaths,
     Qt,
     QThreadPool,
+    QTimer,
     Signal,
     Slot,
 )
@@ -243,6 +244,20 @@ class Dashboard(QWidget):
             self.status.setText("✓   Test complete. Usage recorded locally.")
         else:
             self.status.setText(result.value)
+
+
+def verify_window(keys: KeyService, usage: UsageService) -> bool:
+    """Start the packaged Qt event loop without displaying a second desktop."""
+    app = QApplication([])
+    window = Dashboard(keys, usage)
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.show()
+
+    def inspect_window() -> None:
+        app.exit(0 if window.isVisible() and window.empty.isVisible() else 1)
+
+    QTimer.singleShot(100, inspect_window)
+    return app.exec() == 0
 
 
 def launch(factory: Callable[[Path], tuple[KeyService, UsageService]]) -> int:

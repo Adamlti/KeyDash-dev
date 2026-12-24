@@ -2,6 +2,8 @@
 
 import re
 from collections.abc import Callable
+from secrets import randbelow
+from uuid import uuid4
 
 from keyring.backends import Windows
 
@@ -74,3 +76,23 @@ class KeyStore:
 
     def remove(self, identity: KeyId) -> None:
         _protect(lambda: self._backend.delete_password(_service(identity), identity))
+
+    def verify_disposable(self) -> None:
+        """Explicit packaging check. Touch only a fresh, probe-specific target."""
+        identity = KeyId(f"probe-{uuid4().hex}")
+        target = _service(identity)
+
+        def read() -> str | None:
+            return self._backend.get_password(target, identity)
+
+        if _protect(read) is not None:
+            raise StoreError
+        synthetic = f"test-key-not-real-{randbelow(10_000):04d}"
+        try:
+            self.save(identity, _Credential(synthetic))
+            if _protect(read) != synthetic:
+                raise StoreError
+        finally:
+            self.remove(identity)
+        if _protect(read) is not None:
+            raise StoreError

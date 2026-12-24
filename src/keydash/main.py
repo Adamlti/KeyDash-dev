@@ -1,7 +1,9 @@
 """Composition root for the local-only demo."""
 
+import sys
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from keydash.adapters.fake import FakeAdapter
 from keydash.application.accounting import PricingService
@@ -9,7 +11,7 @@ from keydash.application.services import MODEL, KeyService, UsageService
 from keydash.domain import Price
 from keydash.infrastructure.key_store import KeyStore, capture
 from keydash.infrastructure.ledger import Ledger
-from keydash.presentation.window import launch
+from keydash.presentation.window import launch, verify_window
 
 
 def services(path: Path) -> tuple[KeyService, UsageService]:
@@ -19,5 +21,23 @@ def services(path: Path) -> tuple[KeyService, UsageService]:
     return keys, UsageService(keys, history, FakeAdapter(), PricingService(rates))
 
 
+def _verify_frozen() -> int:
+    if not getattr(sys, "frozen", False):
+        return 10
+    try:
+        with TemporaryDirectory() as temporary:
+            if not verify_window(*services(Path(temporary) / "probe.db")):
+                return 11
+    except Exception:
+        return 12
+    try:
+        KeyStore().verify_disposable()
+    except Exception:
+        return 13
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--verify-frozen"]:
+        raise SystemExit(_verify_frozen())
     raise SystemExit(launch(services))

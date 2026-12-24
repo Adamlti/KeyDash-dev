@@ -68,6 +68,21 @@ def test_fake_keyring_is_isolated(rig, vault, secret, sample):
         rig.store.load(key.id)
 
 
+def test_packaging_probe_cleans_only_its_own_entry(rig, vault, secret, monkeypatch):
+    rig.keys.add("Existing", "Fake", secret)
+    original = vault.values.copy()
+    rig.store.verify_disposable()
+    assert vault.values == original
+
+    def mismatched_read(service, identity):
+        return "incorrect" if (service, identity) in vault.values else None
+
+    monkeypatch.setattr(vault, "get_password", mismatched_read)
+    with pytest.raises(StoreError):
+        rig.store.verify_disposable()
+    assert vault.values == original
+
+
 @pytest.mark.parametrize("operation", ["save", "load"])
 def test_keyring_failure_stops_operation(rig, vault, secret, sample, operation):
     vault.fail = operation
