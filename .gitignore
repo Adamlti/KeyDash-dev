@@ -14,6 +14,10 @@ screenshots/
 logs/
 *.key
 *.pem
+*.p12
+*.pfx
+credentials.json
+secrets.toml
 
 # Local Python, checks, build output and downloaded tools.
 .venv/

@@ -7,6 +7,7 @@ import sysconfig
 import tomllib
 from collections.abc import Iterator
 from copy import deepcopy
+from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypeGuard
@@ -23,11 +24,18 @@ REDACTION = PACKAGE / "infrastructure/redaction.py"
 KEY_PATTERN = re.compile(rb"sk\x2d|AI\x7aa|(?i:Bearer)\s")
 REVEAL = re.compile(rb"\.\s*reveal\s*\(")
 BANNED = "flake8-tidy-imports"
+LOCAL_ARTIFACTS = (
+    "*.env", ".env.*", "*.db", "*.db-*", "*.sqlite", "*.sqlite-*",
+    "*.sqlite3", "*.sqlite3-*", "*.log", "*.log.*", "*.key", "*.pem",
+    "*.p12", "*.pfx", "credentials.json", "secrets.toml",
+)
 
 
 def tracked_risk(path: Path) -> bool:
     parts = [part.casefold() for part in path.parts]
-    return "screenshots" in parts or parts[-1] == ".env" or parts[-1].endswith(".db")
+    return bool({"screenshots", "logs"}.intersection(parts)) or any(
+        fnmatchcase(parts[-1], pattern) for pattern in LOCAL_ARTIFACTS
+    )
 
 
 def python_risks(path: Path, content: bytes) -> Iterator[str]:

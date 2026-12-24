@@ -115,3 +115,8 @@ def test_round_once_and_preserve_known_zero():
     assert pricing.cost("demo", None) is None
     with pytest.raises(ValueError, match="integer"):
         entry(1, 0.1)
+
+
+def test_high_precision_rates_keep_the_fraction_above_a_tie():
+    price = Price(Decimal("0.50000000000000000000000000001"), Decimal("0"))
+    assert PricingService({"demo": price}).cost("demo", Usage(1, 0)) == 1

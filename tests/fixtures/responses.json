@@ -5,5 +5,6 @@
   ["malformed", 200, "{", "MALFORMED"],
   ["negative tokens", 200, "{\"usage\":{\"inputs\":-1,\"outputs\":0}}", "MALFORMED"],
   ["missing usage", 200, "{}", null],
+  ["error in success envelope", 200, "{\"error\":\"failed\"}", "UNAVAILABLE"],
   ["unavailable", 503, "{}", "UNAVAILABLE"]
 ]

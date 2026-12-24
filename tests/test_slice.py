@@ -158,6 +158,13 @@ def test_missing_usage_is_unknown(rig, secret):
     assert rig.ledger.entries()[0].cost is None
 
 
+def test_explicit_error_in_success_response_is_not_recorded(rig, secret):
+    rig.respond = lambda *_: Reply(200, b'{"error":"failed","usage":null}')
+    key = rig.keys.add("Local", "Fake", secret)
+    assert rig.usage.test_prompt(key.id, "hello") is Failure.UNAVAILABLE
+    assert not rig.ledger.entries()
+
+
 def test_rate_limit_never_rotates_key(rig, secret):
     rig.respond = lambda *_: Reply(429, b"{}")
     key = rig.keys.add("First", "Fake", secret)

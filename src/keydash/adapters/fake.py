@@ -20,6 +20,8 @@ def _parse(body: bytes) -> PromptResult:
         payload = json.loads(body)
         if not isinstance(payload, dict):
             return PromptResult(failure=Failure.MALFORMED)
+        if payload.get("error") is not None:
+            return PromptResult(failure=Failure.UNAVAILABLE)
         usage = payload.get("usage")
         if usage is None:
             return PromptResult()

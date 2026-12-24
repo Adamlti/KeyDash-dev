@@ -1,8 +1,10 @@
 """Inspect the frozen file table, standard library ZIP and embedded modules."""
 
 import re
+from functools import cache
 from hashlib import sha256
 from importlib import import_module
+from importlib.metadata import distribution
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
 from zipfile import ZipFile
@@ -16,6 +18,42 @@ PRIVATE = re.compile(
     r"|\.(?:db|sqlite3?|log)(?:[.-]|$)|\.(?:key|pem|pfx)$",
     re.I,
 )
+METADATA = re.compile(
+    r"(?:click-[\d.]+|keyring-[\d.]+|setuptools/_vendor/importlib_metadata-[\d.]+)"
+    r"\.dist-info/(?:INSTALLER|METADATA|RECORD|REQUESTED|WHEEL|entry_points\.txt"
+    r"|top_level\.txt|licenses/LICENSE(?:\.txt)?)",
+)
+
+
+@cache
+def runtime_assets() -> frozenset[str]:
+    allowed = {
+        "base_library.zip",
+        "certifi/py.typed",
+        "setuptools/_vendor/jaraco/text/Lorem ipsum.txt",
+    }
+    for package, folder in (
+        ("tzdata", "tzdata/"),
+        ("PySide6-Essentials", "PySide6/translations/"),
+    ):
+        for asset in distribution(package).files or ():
+            name = asset.as_posix()
+            if name.startswith(folder) and not name.endswith((".py", ".pyc")):
+                allowed.add(name)
+    return frozenset(allowed)
+
+
+def validate_assets(assets: list[str], nested: list[str]) -> None:
+    if any(PRIVATE.search(name) for name in [*assets, *nested]):
+        message = "Private data found in the application archive."
+        raise SystemExit(message)
+    for name in assets:
+        if name not in runtime_assets() and not METADATA.fullmatch(name):
+            message = "Unexpected data file outside the runtime asset list."
+            raise SystemExit(message)
+    if any(not name.endswith(".pyc") for name in nested):
+        message = "Unexpected non-bytecode file in the standard library ZIP."
+        raise SystemExit(message)
 
 
 def main() -> None:
@@ -36,10 +74,20 @@ def main() -> None:
     if sha256(package.extract(files[BUNDLE])).hexdigest() != BUNDLE_SHA256:
         message = "The bundled CA file differs from the pinned public trust roots."
         raise SystemExit(message)
-    paths = [*(name for name in files if name != BUNDLE), *nested]
-    if any(PRIVATE.search(name) for name in paths):
-        message = "Private data found in the application archive."
-        raise SystemExit(message)
+    data = []
+    for name, original in files.items():
+        if name != BUNDLE and PRIVATE.search(name):
+            message = "Private file path in executable."
+            raise SystemExit(message)
+        if name == BUNDLE or package.toc[original][-1] in {"s", "m", "M", "z"}:
+            continue
+        if name.lower().endswith((".dll", ".pyd")):
+            if not package.extract(original).startswith(b"MZ"):
+                message = "Unexpected file masquerading as a Windows library."
+                raise SystemExit(message)
+        else:
+            data.append(name)
+    validate_assets(data, nested)
     required = {
         "PySide6/plugins/platforms/qwindows.dll",
         "tzdata/zoneinfo/America/Los_Angeles",

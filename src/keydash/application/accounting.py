@@ -1,6 +1,5 @@
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, tzinfo
-from decimal import ROUND_HALF_EVEN
 from zoneinfo import ZoneInfo
 
 from keydash.domain import Anchor, Estimate, History, LedgerEntry, Price, Totals, Usage
@@ -42,8 +41,17 @@ class PricingService:
         if rate is None or usage is None:
             return None
         # Dollars per million tokens also gives micro-dollars per token.
-        amount = rate.inputs * usage.inputs + rate.outputs * usage.outputs
-        return int(amount.to_integral_value(rounding=ROUND_HALF_EVEN))
+        # Work in exact integer ratios to avoid rounding either term before
+        # the final half-even conversion, even at low Decimal precision.
+        incoming, scale_in = rate.inputs.as_integer_ratio()
+        outgoing, scale_out = rate.outputs.as_integer_ratio()
+        amount = (
+            incoming * usage.inputs * scale_out + outgoing * usage.outputs * scale_in
+        )
+        scale = scale_in * scale_out
+        whole, remainder = divmod(amount, scale)
+        double = remainder * 2
+        return whole + int(double > scale or (double == scale and whole % 2 == 1))
 
     @staticmethod
     def estimate(anchor: Anchor, entries: Iterable[LedgerEntry]) -> Estimate:
