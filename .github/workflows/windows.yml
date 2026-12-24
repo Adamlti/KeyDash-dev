@@ -1,0 +1,56 @@
+name: Windows verification
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan all Git history with Gitleaks 8.30.1
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'gitleaks.zip'
+          $url = 'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $expected = 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e'
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Gitleaks release checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath .tools
+          ./.tools/gitleaks.exe git --log-opts=--all --redact --no-banner
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Install the Windows lock
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.venv/Scripts/python.exe -m pip install --require-hashes -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path .venv/Scripts).Path | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Check code, isolated tests and repository guards
+        run: python scripts/check.py
+
+      - name: Audit pinned dependencies
+        run: python -m pip_audit --strict --disable-pip --require-hashes -r requirements.txt --progress-spinner off --timeout 45
+
+      - name: Build the Windows executable
+        run: python -m PyInstaller --noconfirm --clean Keydash.spec
+
+      - name: Inspect the archive
+        run: python scripts/verify_archive.py
