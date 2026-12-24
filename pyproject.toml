@@ -1,0 +1,152 @@
+[project]
+name = "keydash"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "httpx==0.29.0", "keyring==25.7.0", "PySide6-Essentials==6.12.1",
+    "tzdata==2026.6",
+]
+
+[dependency-groups]
+dev = [
+    "anyio==4.16.0", "hypothesis==6.177.4", "import-linter==2.18",
+    "mypy==2.5.0", "pip-audit==2.10.1", "pre-commit==4.7.0",
+    "pyinstaller==6.22.3", "pytest==9.2.0", "pytest-qt==4.5.0",
+    "ruff==0.17.8", "tomli-w==1.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+src = ["src", "."]
+extend-exclude = [".tools", "build", "dist"]
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "RUF", "S",
+    "T20", "ARG", "PTH", "DTZ", "TID", "PLR", "PLC", "N", "A", "COM",
+    "EM", "TRY", "C901",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+"scripts/**/*.py" = ["T20"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["keydash", "scripts"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-returns = 6
+max-branches = 12
+max-statements = 50
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"keyring".msg = "Raw keys live only in key_store.py (invariant 1). Use Secret or KeyService."
+"sqlite3".msg = "Only ledger.py owns persistence so request IDs and exact amounts stay consistent."
+"httpx".msg = "Keep provider HTTP in adapters or infrastructure/http.py to enforce host and auth policy."
+"PySide6.QtWidgets".msg = "Widgets belong to presentation so services remain usable without a GUI."
+"builtins.float".msg = "Money must be exact (invariant 4). Use Decimal or integer micro-dollars."
+"os.environ".msg = "Environment secrets leak to children. Use the OS keyring (invariants 1 and 3)."
+"os.getenv".msg = "Environment secrets bypass the keyring. Use KeyService."
+"pickle".msg = "Pickle can execute code and persist sensitive objects. Use explicit safe records."
+"builtins.eval".msg = "Evaluating input runs arbitrary code. Parse validated data instead."
+"builtins.exec".msg = "Executing input runs arbitrary code. Use fixed operations."
+"requests".msg = "A second HTTP stack bypasses destination validation and redirect controls."
+"logging".msg = "Unfiltered records may expose credentials. Use the infrastructure redacting logger."
+
+# The gate generates a complete Ruff config per exception. Removing just the
+# named API keeps every other TID251 restriction active in the same file.
+[tool.keydash.api-owners]
+"keyring" = ["src/keydash/infrastructure/key_store.py"]
+"sqlite3" = ["src/keydash/infrastructure/ledger.py"]
+"httpx" = ["src/keydash/adapters", "src/keydash/infrastructure/http.py"]
+"PySide6.QtWidgets" = ["src/keydash/presentation"]
+"logging" = ["src/keydash/infrastructure/redaction.py"]
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "src"
+strict_bytes = true
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+
+# Mirror strict per module and reject dynamic types at the public boundary.
+[[tool.mypy.overrides]]
+module = ["keydash.domain", "keydash.application.*", "keydash.adapters.base"]
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_decorators = true
+warn_return_any = true
+no_implicit_reexport = true
+strict_equality = true
+extra_checks = true
+disallow_any_explicit = true
+disallow_any_expr = true
+disallow_any_decorated = true
+disallow_any_unimported = true
+
+[tool.importlinter]
+root_package = "keydash"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Keep the domain independent and dependencies pointing down"
+type = "layers"
+containers = ["keydash"]
+layers = ["main", "presentation", "application", "adapters", "infrastructure", "domain"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "Providers share the base contract without depending on peers"
+type = "layers"
+containers = ["keydash.adapters"]
+layers = ["(fake) | (gemini) | (openai) | (anthropic) | (custom)", "base"]
+
+[[tool.importlinter.contracts]]
+name = "The UI must go through services for policy and redaction"
+type = "forbidden"
+source_modules = ["keydash.presentation"]
+forbidden_modules = ["keydash.adapters", "keydash.infrastructure"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only the credential store may access raw keys"
+type = "forbidden"
+source_modules = ["keydash"]
+forbidden_modules = ["keyring"]
+allowed_imports = ["keydash.infrastructure.key_store -> keyring"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only the ledger may persist usage and spend"
+type = "forbidden"
+source_modules = ["keydash"]
+forbidden_modules = ["sqlite3"]
+allowed_imports = ["keydash.infrastructure.ledger -> sqlite3"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "HTTP stays behind provider and authentication boundaries"
+type = "forbidden"
+source_modules = ["keydash"]
+forbidden_modules = ["httpx"]
+allowed_imports = [
+    "keydash.adapters -> httpx",
+    "keydash.adapters.** -> httpx",
+    "keydash.infrastructure.http -> httpx",
+]
+allow_indirect_imports = true
