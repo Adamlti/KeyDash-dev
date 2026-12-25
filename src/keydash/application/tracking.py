@@ -23,11 +23,13 @@ from keydash.domain import (
     DailyCharge,
     InputError,
     KeyId,
+    ReportLink,
     Totals,
     TrackingHistory,
     Usage,
 )
 from keydash.infrastructure.local_files import is_local_file
+from keydash.infrastructure.redaction import contains_credential
 
 USAGE_HEADER = ["date", "requests", "input_tokens", "output_tokens"]
 COMBINED = [*USAGE_HEADER, "usd"]
@@ -45,6 +47,12 @@ class Source:
 class Series:
     usage: dict[date, Totals]
     charges: dict[date, int]
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshResult:
+    checked: int
+    failed: tuple[ReportLink, ...]
 
 
 def _count(text: str) -> int:
@@ -114,9 +122,11 @@ class Tracker:
         costs = {r.day: r.micros for r in self._history.charges(scope)}
         return Series(usage, costs)
 
-    def import_file(self, path: Path, provider: str, account: str) -> Source:
-        scope = BillingScope(provider, account.strip(), CSV)
-        BillingService.validate(scope, CSV)
+    @staticmethod
+    def _load(path: Path) -> Series:
+        if contains_credential(str(path)):
+            message = "Choose a local file with no credentials in its path."
+            raise InputError(message)
         try:
             local = is_local_file(path)
         except OSError:
@@ -126,11 +136,52 @@ class Tracker:
             raise InputError(message)
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
-                parsed = _parse(stream.read(MAX_IMPORT + 1))
+                return _parse(stream.read(MAX_IMPORT + 1))
         except (ValueError, csv.Error, OSError):
             message = "Check the CSV format, dates and values. Nothing was imported."
             raise InputError(message) from None
+
+    def _save(self, link: ReportLink, parsed: Series, *, automatic: bool) -> None:
+        if (link.usage and not parsed.usage) or (link.billing and not parsed.charges):
+            message = "The file no longer contains the linked columns."
+            raise InputError(message)
         now = datetime.now(UTC)
         costs = [DailyCharge(d, v, now) for d, v in parsed.charges.items()]
-        self._history.save_report(scope, parsed.usage, costs)
+        self._history.save_report(
+            link,
+            parsed.usage if link.usage else {},
+            costs if link.billing else [],
+            automatic=automatic,
+        )
+
+    def import_file(self, path: Path, provider: str, account: str) -> Source:
+        scope = BillingScope(provider, account.strip(), CSV)
+        BillingService.validate(scope, CSV)
+        path = path.absolute()
+        parsed = self._load(path)
+        link = ReportLink(scope, str(path), bool(parsed.usage), bool(parsed.charges))
+        self._save(link, parsed, automatic=False)
         return Source(scope)
+
+    def links(self) -> list[ReportLink]:
+        return self._history.report_links()
+
+    def unlink(self, scope: BillingScope) -> None:
+        BillingService.validate(scope, CSV)
+        self._history.unlink(scope)
+
+    def refresh(self) -> RefreshResult:
+        links = self.links()
+        failed: list[ReportLink] = []
+        for link in links:
+            try:
+                BillingService.validate(link.scope, CSV)
+                path = Path(link.path)
+                if not path.is_absolute():
+                    failed.append(link)
+                    continue
+                self._save(link, self._load(path), automatic=True)
+            except Exception:
+                # Each file has its own transaction. Keep refreshing other accounts.
+                failed.append(link)
+        return RefreshResult(len(links), tuple(failed))

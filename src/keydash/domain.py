@@ -204,14 +204,26 @@ class BillingHistory(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ReportLink:
+    scope: BillingScope
+    path: str
+    usage: bool
+    billing: bool
+
+
 class TrackingHistory(History, BillingHistory, Protocol):
+    def report_links(self) -> list[ReportLink]: ...
+    def unlink(self, scope: BillingScope) -> None: ...
     def usage_accounts(self, provider: str) -> list[str]: ...
     def imported_usage(self, scope: BillingScope) -> dict[date, Totals]: ...
     def save_report(
         self,
-        scope: BillingScope,
+        link: ReportLink,
         counts: dict[date, Totals],
         costs: list[DailyCharge],
+        *,
+        automatic: bool,
     ) -> None: ...
 
 

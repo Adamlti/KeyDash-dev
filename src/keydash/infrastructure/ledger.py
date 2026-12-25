@@ -9,9 +9,11 @@ from pathlib import Path
 from keydash.domain import (
     BillingScope,
     DailyCharge,
+    InputError,
     KeyId,
     KeyRef,
     LedgerEntry,
+    ReportLink,
     RequestId,
     Totals,
     Usage,
@@ -26,6 +28,12 @@ CREATE TABLE IF NOT EXISTS charges (
     provider TEXT NOT NULL, account TEXT NOT NULL, source TEXT NOT NULL,
     day TEXT NOT NULL, micros INTEGER NOT NULL, updated TEXT NOT NULL,
     PRIMARY KEY(provider, account, source, day)
+) STRICT;
+CREATE TABLE IF NOT EXISTS report_links (
+    provider TEXT NOT NULL, account TEXT NOT NULL,
+    metric TEXT NOT NULL CHECK (metric IN ('usage', 'billing')),
+    path TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY(provider, account, metric)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS daily_usage (
     provider TEXT NOT NULL, account TEXT NOT NULL, day TEXT NOT NULL,
@@ -141,13 +149,72 @@ class Ledger:
                 for day, count, inputs, outputs in rows
             }
 
+    def report_links(self) -> list[ReportLink]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT provider, account, path,
+                   MAX(metric='usage'), MAX(metric='billing')
+                   FROM report_links GROUP BY provider, account, path
+                   ORDER BY provider, account, path""",
+            )
+            return [
+                ReportLink(
+                    BillingScope(provider, account, "CSV"),
+                    path,
+                    bool(usage),
+                    bool(billing),
+                )
+                for provider, account, path, usage, billing in rows
+            ]
+
+    def unlink(self, scope: BillingScope) -> None:
+        with self._connect() as db:
+            db.execute(
+                "DELETE FROM report_links WHERE provider=? AND account=?",
+                (scope.provider, scope.account),
+            )
+
+    @staticmethod
+    def _link(db: sqlite3.Connection, link: ReportLink, *, automatic: bool) -> None:
+        owner = link.scope.provider, link.scope.account
+        metrics = set()
+        if link.usage:
+            metrics.add("usage")
+        if link.billing:
+            metrics.add("billing")
+        linked = set()
+        for provider, account, metric in db.execute(
+            "SELECT provider, account, metric FROM report_links WHERE path=?",
+            (link.path,),
+        ):
+            if (provider, account) != owner:
+                message = "Already linked to another account. Unlink that file first."
+                raise InputError(message)
+            linked.add(metric)
+        if automatic:
+            if metrics != linked:
+                message = "Linked reports changed. Refresh again."
+                raise InputError(message)
+            return
+        db.execute("DELETE FROM report_links WHERE path=?", (link.path,))
+        db.executemany(
+            """INSERT INTO report_links VALUES (?, ?, ?, ?)
+            ON CONFLICT(provider, account, metric) DO UPDATE SET path=excluded.path""",
+            [(*owner, metric, link.path) for metric in metrics],
+        )
+
     def save_report(
         self,
-        scope: BillingScope,
+        link: ReportLink,
         counts: dict[date, Totals],
         costs: list[DailyCharge],
+        *,
+        automatic: bool,
     ) -> None:
+        scope = link.scope
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._link(db, link, automatic=automatic)
             db.executemany(
                 """INSERT INTO daily_usage VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider, account, day) DO UPDATE SET
