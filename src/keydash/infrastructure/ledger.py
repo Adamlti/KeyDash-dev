@@ -13,6 +13,7 @@ from keydash.domain import (
     KeyRef,
     LedgerEntry,
     RequestId,
+    Totals,
     Usage,
 )
 
@@ -25,6 +26,11 @@ CREATE TABLE IF NOT EXISTS charges (
     provider TEXT NOT NULL, account TEXT NOT NULL, source TEXT NOT NULL,
     day TEXT NOT NULL, micros INTEGER NOT NULL, updated TEXT NOT NULL,
     PRIMARY KEY(provider, account, source, day)
+) STRICT;
+CREATE TABLE IF NOT EXISTS daily_usage (
+    provider TEXT NOT NULL, account TEXT NOT NULL, day TEXT NOT NULL,
+    requests INTEGER NOT NULL, inputs INTEGER NOT NULL, outputs INTEGER NOT NULL,
+    PRIMARY KEY(provider, account, day)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS requests (
     id TEXT NOT NULL, key_id TEXT NOT NULL REFERENCES keys(id),
@@ -70,7 +76,9 @@ class Ledger:
             ]
 
     def save_charges(
-        self, scope: BillingScope, rows: list[DailyCharge],
+        self,
+        scope: BillingScope,
+        rows: list[DailyCharge],
         window: tuple[date, date] | None = None,
     ) -> None:
         with self._connect() as db:
@@ -81,22 +89,84 @@ class Ledger:
                     "DELETE FROM charges WHERE provider=? AND account=? AND source=? "
                     "AND day>=? AND day<?",
                     (
-                        scope.provider, scope.account, scope.source,
-                        start.isoformat(), end.isoformat(),
+                        scope.provider,
+                        scope.account,
+                        scope.source,
+                        start.isoformat(),
+                        end.isoformat(),
                     ),
                 )
+            self._write_costs(db, scope, rows)
+
+    @staticmethod
+    def _write_costs(
+        db: sqlite3.Connection,
+        scope: BillingScope,
+        rows: list[DailyCharge],
+    ) -> None:
+        db.executemany(
+            """INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(provider, account, source, day) DO UPDATE SET
+                micros=excluded.micros, updated=excluded.updated""",
+            [
+                (
+                    scope.provider,
+                    scope.account,
+                    scope.source,
+                    row.day.isoformat(),
+                    row.micros,
+                    row.updated.isoformat(),
+                )
+                for row in rows
+            ],
+        )
+
+    def usage_accounts(self, provider: str) -> list[str]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT account FROM daily_usage WHERE provider=?",
+                (provider,),
+            )
+            return [row[0] for row in rows]
+
+    def imported_usage(self, scope: BillingScope) -> dict[date, Totals]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT day, requests, inputs, outputs FROM daily_usage "
+                "WHERE provider=? AND account=?",
+                (scope.provider, scope.account),
+            )
+            return {
+                date.fromisoformat(day): Totals(count, Usage(inputs, outputs), None)
+                for day, count, inputs, outputs in rows
+            }
+
+    def save_report(
+        self,
+        scope: BillingScope,
+        counts: dict[date, Totals],
+        costs: list[DailyCharge],
+    ) -> None:
+        with self._connect() as db:
             db.executemany(
-                """INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(provider, account, source, day) DO UPDATE SET
-                    micros=excluded.micros, updated=excluded.updated""",
+                """INSERT INTO daily_usage VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider, account, day) DO UPDATE SET
+                    requests=excluded.requests,
+                    inputs=excluded.inputs, outputs=excluded.outputs""",
                 [
                     (
-                        scope.provider, scope.account, scope.source,
-                        row.day.isoformat(), row.micros, row.updated.isoformat(),
+                        scope.provider,
+                        scope.account,
+                        day.isoformat(),
+                        row.requests,
+                        row.usage.inputs,
+                        row.usage.outputs,
                     )
-                    for row in rows
+                    for day, row in counts.items()
+                    if row.usage is not None
                 ],
             )
+            self._write_costs(db, scope, costs)
 
     def register(self, key: KeyRef) -> None:
         with self._connect() as db:

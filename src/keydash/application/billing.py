@@ -27,13 +27,19 @@ COLUMNS = ["date", "usd"]
 FIELD_COUNT = len(COLUMNS)
 
 
-def _micros(amount: Decimal) -> int:
+def to_micros(amount: Decimal) -> int:
     with localcontext() as context:
         context.prec = 64
         return int((amount * 1_000_000).to_integral_value(rounding=ROUND_HALF_EVEN))
 
 
-def _parse_csv(text: str) -> dict[date, Decimal]:
+def parse_usd(value: str) -> Decimal:
+    if not re.fullmatch(r"-?[0-9]{1,12}(?:\.[0-9]{1,12})?", value):
+        raise ValueError
+    return Decimal(value)
+
+
+def parse_costs(text: str) -> dict[date, Decimal]:
     if len(text) > MAX_IMPORT:
         raise ValueError
     rows = csv.reader(StringIO(text.lstrip("\ufeff")), strict=True)
@@ -43,15 +49,12 @@ def _parse_csv(text: str) -> dict[date, Decimal]:
     for row in rows:
         if not row:
             continue
-        if len(row) != FIELD_COUNT or not re.fullmatch(
-            r"-?[0-9]{1,12}(?:\.[0-9]{1,12})?",
-            row[1],
-        ):
+        if len(row) != FIELD_COUNT:
             raise ValueError
         day = date.fromisoformat(row[0])
         if day.isoformat() != row[0] or day in parsed:
             raise ValueError
-        parsed[day] = Decimal(row[1])
+        parsed[day] = parse_usd(row[1])
     if not parsed:
         raise ValueError
     return parsed
@@ -88,7 +91,7 @@ class BillingService:
         amounts: dict[date, Decimal],
         now: datetime,
     ) -> int:
-        rows = [DailyCharge(day, _micros(cost), now) for day, cost in amounts.items()]
+        rows = [DailyCharge(day, to_micros(cost), now) for day, cost in amounts.items()]
         window = None
         if scope.source == API:
             window = (now.date() - timedelta(days=REPORT_DAYS), now.date())
@@ -98,7 +101,7 @@ class BillingService:
     def import_csv(self, scope: BillingScope, text: str) -> int:
         self.validate(scope, CSV)
         try:
-            amounts = _parse_csv(text)
+            amounts = parse_costs(text)
         except (ValueError, csv.Error):
             message = "Use date,usd and one USD total per date (YYYY-MM-DD)."
             raise InputError(message) from None

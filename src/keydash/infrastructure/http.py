@@ -1,4 +1,4 @@
-"""Separate the offline exchange from fixed-destination production requests."""
+"""Mock exchanges for prior contract tests. No network transport is permitted."""
 
 from collections.abc import Callable
 from contextlib import closing
@@ -56,6 +56,9 @@ class OfflineHTTP:
         transport: httpx.MockTransport,
         confirmed: frozenset[str] = frozenset(),
     ) -> None:
+        if not isinstance(transport, httpx.MockTransport):
+            message = "Only in-memory transports are supported."
+            raise TypeError(message)
         self._transport = transport
         self._confirmed = confirmed
 
@@ -83,7 +86,8 @@ _PROMPTS = {
     "OpenAI": "https://api.openai.com/v1/responses",
     "Anthropic": "https://api.anthropic.com/v1/messages",
     "Gemini": "https://generativelanguage.googleapis.com/v1beta/models/"
-    + LIVE_MODELS["Gemini"] + ":generateContent",
+    + LIVE_MODELS["Gemini"]
+    + ":generateContent",
 }
 _COSTS = {
     "OpenAI": "https://api.openai.com/v1/organization/costs",
@@ -92,7 +96,7 @@ _COSTS = {
 
 
 class LiveHTTP:
-    """Use only catalog URLs. No cookies, environment proxies, redirects or retries."""
+    """Compatibility simulator. Every request needs an injected mock."""
 
     def __init__(self, transport: httpx.MockTransport | None = None) -> None:
         self._transport = transport
@@ -105,6 +109,8 @@ class LiveHTTP:
         payload: dict[str, object] | None = None,
         query: dict[str, str] | None = None,
     ) -> Reply | Failure:
+        if not isinstance(self._transport, httpx.MockTransport):
+            return Failure.BLOCKED
         billing = query is not None
         catalog = _COSTS if billing else _PROMPTS
         if (
@@ -120,13 +126,15 @@ class LiveHTTP:
                 headers["anthropic-beta"] = "analytics-usage-cost-2026-08-24"
         try:
             request = httpx.Request(
-                "GET" if billing else "POST", catalog[provider],
-                params=query, json=payload, headers=headers,
+                "GET" if billing else "POST",
+                catalog[provider],
+                params=query,
+                json=payload,
+                headers=headers,
                 extensions={"timeout": httpx.Timeout(30, connect=8).as_dict()},
             )
             _inject_auth(request, secret)
-            transport = self._transport or httpx.HTTPTransport(trust_env=False)
-            with transport, closing(transport.handle_request(request)) as response:
+            with closing(self._transport.handle_request(request)) as response:
                 if response.is_redirect:
                     return Failure.BLOCKED
                 return Reply(response.status_code, response.read())

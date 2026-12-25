@@ -197,12 +197,28 @@ class BillingHistory(Protocol):
     def accounts(self, provider: str, source: str) -> list[str]: ...
     def charges(self, scope: BillingScope) -> list[DailyCharge]: ...
     def save_charges(
-        self, scope: BillingScope, rows: list[DailyCharge],
+        self,
+        scope: BillingScope,
+        rows: list[DailyCharge],
         window: tuple[date, date] | None = None,
+    ) -> None: ...
+
+
+class TrackingHistory(History, BillingHistory, Protocol):
+    def usage_accounts(self, provider: str) -> list[str]: ...
+    def imported_usage(self, scope: BillingScope) -> dict[date, Totals]: ...
+    def save_report(
+        self,
+        scope: BillingScope,
+        counts: dict[date, Totals],
+        costs: list[DailyCharge],
     ) -> None: ...
 
 
 class CostReader(Protocol):
     def fetch(
-        self, provider: str, secret: Secret, end: date,
+        self,
+        provider: str,
+        secret: Secret,
+        end: date,
     ) -> dict[date, Decimal] | Failure: ...
