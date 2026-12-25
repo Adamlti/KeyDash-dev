@@ -56,6 +56,24 @@ def validate_assets(assets: list[str], nested: list[str]) -> None:
         raise SystemExit(message)
 
 
+def validate_offline(modules: list[str]) -> None:
+    blocked = (
+        "httpx",
+        "httpcore",
+        "keydash.infrastructure.http",
+        "keydash.adapters",
+        "keydash.application.simulation",
+        "keydash.application.services",
+        "keydash.presentation.simulator",
+        "keydash.presentation.billing",
+        "keydash.presentation.dialog",
+    )
+    for module in modules:
+        if any(module == name or module.startswith(name + ".") for name in blocked):
+            message = f"Unexpected online or simulator component: {module}"
+            raise SystemExit(message)
+
+
 def main() -> None:
     reader = import_module("PyInstaller.archive.readers").CArchiveReader
     package = reader(str(EXE))
@@ -88,10 +106,13 @@ def main() -> None:
         else:
             data.append(name)
     validate_assets(data, nested)
+    validate_offline(modules)
     required = {
         "PySide6/plugins/platforms/qwindows.dll",
         "tzdata/zoneinfo/America/Los_Angeles",
         "keydash.presentation.window",
+        "keydash.presentation.charts",
+        "keydash.application.tracking",
         "keydash.infrastructure.key_store",
         "keyring.backends.Windows",
     }
@@ -101,6 +122,7 @@ def main() -> None:
     print(f"{len(files)} entries, {len(nested)} ZIP members, {len(modules)} modules")
     print("Verified Qt, Windows Vault, Pacific timezone and pinned public CA roots.")
     print("No private environment, database, log, key or screenshot files found.")
+    print("Offline tracker present. Provider clients, HTTPX and simulator absent.")
     print(f"SHA256 {sha256(EXE.read_bytes()).hexdigest()}")
 
 

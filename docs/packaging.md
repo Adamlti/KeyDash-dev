@@ -21,7 +21,7 @@ Use the gate once per change. At a checkpoint the verifier runs it.
 
 ## Local packaging proof
 
-Run `dist\Keydash.exe` normally to open the synthetic dashboard. For a separate
+Run `dist\Keydash.exe` normally to open the offline tracker. For a separate
 manual check of the installed Windows credential backend, run the following
 from the repository root. Keep this out of automated tests and CI.
 
@@ -30,8 +30,8 @@ $probe = Start-Process -FilePath .\dist\Keydash.exe -ArgumentList '--verify-froz
 $probe.ExitCode
 ```
 
-The probe opens the dashboard without displaying it, runs the Qt event loop
-with a temporary database and uses a random disposable credential under a
+The probe imports synthetic daily data into a temporary database, reopens it,
+checks the hidden dashboard totals and uses a random disposable credential under a
 unique Keydash demo target. It compares the stored value, deletes that target
 and confirms absence. No credential is printed. A nonzero result is a failure.
 
@@ -48,3 +48,5 @@ module names from file paths and inspects the standard library ZIP in memory.
 The public CA bundle must have the exact digest of the pinned certifi release.
 A name ending in `.log` in the module list denotes Python code. An actual log
 file in the executable or the library ZIP fails verification.
+The archive must contain the tracker and chart modules. The build fails if
+provider adapters, HTTPX, the HTTP transport or simulator screens are included.

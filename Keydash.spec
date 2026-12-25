@@ -8,8 +8,14 @@ analysis = Analysis(
     pathex=[str(source)],
     binaries=[],
     datas=[],
-    hiddenimports=[],
-    excludes=["pytest", "hypothesis", "unittest.mock", "tkinter"],
+    hiddenimports=["certifi"],
+    excludes=[
+        "pytest", "hypothesis", "unittest.mock", "tkinter",
+        "httpx", "httpcore", "keydash.adapters", "keydash.infrastructure.http",
+        "keydash.application.simulation", "keydash.application.services",
+        "keydash.presentation.simulator", "keydash.presentation.billing",
+        "keydash.presentation.dialog",
+    ],
 )
 modules = PYZ(analysis.pure)
 exe = EXE(

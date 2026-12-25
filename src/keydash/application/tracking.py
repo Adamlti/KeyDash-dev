@@ -27,6 +27,7 @@ from keydash.domain import (
     TrackingHistory,
     Usage,
 )
+from keydash.infrastructure.local_files import is_local_file
 
 USAGE_HEADER = ["date", "requests", "input_tokens", "output_tokens"]
 COMBINED = [*USAGE_HEADER, "usd"]
@@ -116,8 +117,12 @@ class Tracker:
     def import_file(self, path: Path, provider: str, account: str) -> Source:
         scope = BillingScope(provider, account.strip(), CSV)
         BillingService.validate(scope, CSV)
-        if path.as_posix().startswith("//"):
-            message = "Choose a local CSV file."
+        try:
+            local = is_local_file(path)
+        except OSError:
+            local = False
+        if not local:
+            message = "Choose a file saved directly on this device."
             raise InputError(message)
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:

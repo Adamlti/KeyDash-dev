@@ -1,35 +1,23 @@
-"""Composition root for the local-only demo."""
+"""Offline desktop entry point."""
 
 import sys
-from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from keydash.adapters.costs import CostReports
-from keydash.adapters.fake import FakeAdapter
-from keydash.adapters.live import LiveAdapter
-from keydash.application.accounting import PricingService
-from keydash.application.billing import BillingService
-from keydash.application.services import MODEL, KeyService, UsageService
-from keydash.domain import LIVE_MODELS, Price
-from keydash.infrastructure.http import LiveHTTP
-from keydash.infrastructure.key_store import KeyStore, capture
+from keydash.application.tracking import Tracker
+from keydash.infrastructure.key_store import KeyStore
 from keydash.infrastructure.ledger import Ledger
 from keydash.presentation.window import launch, verify_window
 
+# Preserve the old simulation API for source consumers only.
+if __name__ != "__main__" and not getattr(sys, "frozen", False):
+    from keydash.application.simulation import services
 
-def services(
-    path: Path, http: LiveHTTP | None = None,
-) -> tuple[KeyService, UsageService]:
-    history = Ledger(path)
-    keys = KeyService(KeyStore(), history, capture)
-    rates = {MODEL: Price(Decimal("1.25"), Decimal("5"))}
-    usage = UsageService(keys, history, FakeAdapter(), PricingService(rates))
-    client = http or LiveHTTP()
-    for provider in LIVE_MODELS:
-        usage.connect(provider, LiveAdapter(provider, client))
-    usage.billing = BillingService(history, CostReports(client))
-    return keys, usage
+    __all__ = ["services", "tracker"]
+
+
+def tracker(path: Path) -> Tracker:
+    return Tracker(Ledger(path))
 
 
 def _verify_frozen() -> int:
@@ -37,7 +25,15 @@ def _verify_frozen() -> int:
         return 10
     try:
         with TemporaryDirectory() as temporary:
-            if not verify_window(*services(Path(temporary) / "probe.db")):
+            directory = Path(temporary)
+            report = directory / "daily.csv"
+            report.write_text(
+                "date,requests,input_tokens,output_tokens,usd\n2026-03-01,1,2,3,1.25",
+                encoding="utf-8",
+            )
+            db = directory / "probe.db"
+            tracker(db).import_file(report, "OpenAI", "Sample")
+            if not verify_window(tracker(db)):
                 return 11
     except Exception:
         return 12
@@ -51,4 +47,4 @@ def _verify_frozen() -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--verify-frozen"]:
         raise SystemExit(_verify_frozen())
-    raise SystemExit(launch(services))
+    raise SystemExit(launch(tracker))
