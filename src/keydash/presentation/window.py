@@ -13,6 +13,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -20,12 +21,23 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from keydash.application.services import MODEL, KeyService, UsageService
-from keydash.domain import Card, Failure, KeyId, KeyRef, RecordedWithoutCard, StoreError
+from keydash.domain import (
+    LIVE_MODELS,
+    Card,
+    Failure,
+    KeyId,
+    KeyRef,
+    RecordedWithoutCard,
+    StoreError,
+)
+from keydash.presentation.billing import Billing
+from keydash.presentation.charts import Activity
 from keydash.presentation.dialog import AddDialog
 from keydash.presentation.style import STYLE, label, mark
 
@@ -35,16 +47,27 @@ class _Completion(QObject):
 
 
 class _PromptJob(QRunnable):
-    def __init__(self, service: UsageService, identity: KeyId, text: str) -> None:
+    def __init__(
+        self,
+        service: UsageService,
+        identity: KeyId,
+        text: str,
+        confirmed: str | None,
+    ) -> None:
         super().__init__()
         self.complete = _Completion()
         self.service = service
         self.identity = identity
         self.text = text
+        self.confirmed = confirmed
 
     def run(self) -> None:
         try:
-            result = self.service.test_prompt(self.identity, self.text)
+            result = self.service.test_prompt(
+                self.identity,
+                self.text,
+                confirmed=self.confirmed,
+            )
         except StoreError:
             result = Failure.STORAGE
         except Exception:
@@ -59,7 +82,7 @@ def _rule() -> QFrame:
     return line
 
 
-def _bar() -> QFrame:
+def _bar(group: QButtonGroup, *, billing: bool) -> QFrame:
     frame = QFrame()
     frame.setObjectName("bar")
     row = QHBoxLayout(frame)
@@ -68,7 +91,16 @@ def _bar() -> QFrame:
     row.addWidget(mark(brand=True))
     row.addWidget(label("Keydash", "brand"))
     row.addStretch()
-    row.addWidget(label("●   Offline demo", "badge"))
+    for index, title in enumerate(["Keys", "Dashboard", "Billing"]):
+        button = QPushButton(title)
+        button.setObjectName("nav")
+        button.setCheckable(True)
+        button.setChecked(index == 0)
+        button.setEnabled(title != "Billing" or billing)
+        group.addButton(button, index)
+        row.addWidget(button)
+    row.addStretch()
+    row.addWidget(label("●   Local history", "badge"))
     return frame
 
 
@@ -92,27 +124,52 @@ class Dashboard(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setWindowTitle("Keydash")
         self.setStyleSheet(STYLE)
-        self.resize(860, 572)
+        self.resize(980, 684)
+        self._provider = "Fake"
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(_bar())
-        content = QVBoxLayout()
+        self.nav = QButtonGroup(self)
+        root.addWidget(_bar(self.nav, billing=usage.billing is not None))
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack)
+        self.stack.addWidget(self._keys_page())
+        self.activity = Activity(keys, usage)
+        self.stack.addWidget(self.activity)
+        self.billing = Billing(keys, usage.billing) if usage.billing else None
+        if self.billing:
+            self.stack.addWidget(self.billing)
+        self.nav.idClicked.connect(self._navigate)
+        saved = keys.keys()
+        for key in saved:
+            self.select_key(key)
+
+    def _navigate(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        if self.stack.currentWidget() == self.activity:
+            self.activity.open_for(self._loaded_id)
+        elif self.billing and self.stack.currentWidget() == self.billing:
+            self.billing.reload()
+
+    def _keys_page(self) -> QWidget:
+        page = QWidget()
+        content = QVBoxLayout(page)
         content.setContentsMargins(38, 28, 38, 26)
         content.setSpacing(20)
-        root.addLayout(content)
         content.addLayout(self._heading())
-        self.empty = label("Add a demo key to run your first offline test.", "title")
+        self.empty = label("Add a key to run a demo or a live test.", "title")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         content.addWidget(self.empty, 1)
         self.panel = self._panel()
         content.addWidget(self.panel)
         content.addStretch()
-        content.addWidget(label("Local ledger   /   Synthetic usage and pricing only"))
+        content.addWidget(
+            label(
+                "Dashboard shows local activity. Billing shows account reports.",
+            ),
+        )
         self.panel.hide()
-        saved = keys.keys()
-        for key in saved:
-            self.select_key(key)
+        return page
 
     def _heading(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -142,7 +199,8 @@ class Dashboard(QWidget):
         info.setSpacing(3)
         self.name = label("", "title")
         info.addWidget(self.name)
-        info.addWidget(label(f"FakeAdapter   /   {MODEL}"))
+        self.subtitle = label("")
+        info.addWidget(self.subtitle)
         top.addLayout(info, 1)
         self.key_mask = label("", "mask")
         top.addWidget(self.key_mask)
@@ -175,6 +233,7 @@ class Dashboard(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         self.prompt = QLineEdit()
+        self.prompt.setMaxLength(2000)
         self.prompt.setPlaceholderText("Enter a prompt for this key")
         self.prompt.returnPressed.connect(self._send)
         row.addWidget(self.prompt, 1)
@@ -192,6 +251,8 @@ class Dashboard(QWidget):
 
     @Slot()
     def _open_dialog(self) -> None:
+        self.dialog.provider.setCurrentIndex(0)
+        self.dialog.project.clear()
         self.dialog.name.clear()
         self.dialog.error.clear()
         self.dialog.open()
@@ -210,6 +271,7 @@ class Dashboard(QWidget):
         self.prompt.clear()
         self.status.clear()
         self.name.clear()
+        self.subtitle.clear()
         self.key_mask.clear()
         for metric in (self.requests, self.inputs, self.outputs, self.spend):
             metric.setText("—")
@@ -237,6 +299,12 @@ class Dashboard(QWidget):
 
     def _display(self, card: Card) -> None:
         self._loaded_id = card.key.id
+        self._provider = card.key.provider
+        live = self._provider != "Fake"
+        model = LIVE_MODELS.get(self._provider, MODEL)
+        mode = "Live" if live else "Offline demo"
+        self.subtitle.setText(f"{mode}   /   {self._provider}   /   {model}")
+        self.send.setText("Send live  →" if live else "Run test  →")
         self._pending_totals.discard(card.key.id)
         self.refresh.hide()
         self.send.show()
@@ -248,12 +316,13 @@ class Dashboard(QWidget):
         self.inputs.setText(f"{counts.inputs:,}" if counts else "Unknown")
         self.outputs.setText(f"{counts.outputs:,}" if counts else "Unknown")
         self.requests.setText(f"{card.totals.requests:,}")
-        self.spend.setText(_money(card.totals.cost))
+        self.spend.setText("Unknown" if live else _money(card.totals.cost))
 
     def _busy(self, active: bool) -> None:
         for widget in (self.add, self.selector, self.send, self.prompt):
             widget.setEnabled(not active)
-        self.send.setText("Running…" if active else "Run test  →")
+        ready = "Run test  →" if self._provider == "Fake" else "Send live  →"
+        self.send.setText("Running…" if active else ready)
 
     @Slot()
     def _send(self) -> None:
@@ -270,11 +339,35 @@ class Dashboard(QWidget):
         if not self.prompt.text().strip():
             self.status.setText("Enter a test prompt first.")
             return
+        confirmed = None
+        if self._provider != "Fake":
+            if not self._confirm_live():
+                return
+            confirmed = self._provider
         self._busy(True)
-        self.status.setText("Running offline…")
-        job = _PromptJob(self.usage, self._loaded_id, self.prompt.text())
+        self.status.setText("Sending to provider…" if confirmed else "Running offline…")
+        job = _PromptJob(
+            self.usage,
+            self._loaded_id,
+            self.prompt.text(),
+            confirmed,
+        )
         job.complete.ready.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
+
+    def _confirm_live(self) -> bool:
+        buttons = QMessageBox.StandardButton
+        model = LIVE_MODELS.get(self._provider, "unknown")
+        answer = QMessageBox.question(
+            self,
+            "Confirm paid request",
+            f"Send this prompt to {self._provider} ({model}) using "
+            f"{self.key_mask.text()}?\n\nThis can incur charges. "
+            "One request, up to 256 output tokens. No automatic retries.",
+            buttons.Yes | buttons.Cancel,
+            buttons.Cancel,
+        )
+        return answer == buttons.Yes
 
     @Slot(object)
     def _finish(self, result: Card | RecordedWithoutCard | Failure) -> None:
@@ -286,6 +379,14 @@ class Dashboard(QWidget):
             self._pending_totals.add(result.key_id)
             self._clear_card()
             self._show_unavailable()
+        elif self._provider != "Fake" and result in (
+            Failure.UNAVAILABLE,
+            Failure.LOCAL,
+            Failure.MALFORMED,
+            Failure.UNCERTAIN,
+        ):
+            self.prompt.clear()
+            self.status.setText(Failure.UNCERTAIN.value)
         else:
             self.status.setText(result.value)
 

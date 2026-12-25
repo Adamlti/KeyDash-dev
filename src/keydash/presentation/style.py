@@ -23,6 +23,15 @@ QLabel#badge { background: #14322f; color: #80e8c7; border: 1px solid #28504a;
 QLabel#field { font-weight: 600; }
 QLabel#status { color: #7ce5c7; font-size: 13px; }
 QLabel#error { color: #ffaaa4; font-size: 13px; }
+QDateEdit { background: #0e151f; border: 1px solid #39475c;
+    padding: 0 10px; border-radius: 9px; min-height: 44px; min-width: 125px; }
+QCalendarWidget QWidget { background: #172331; color: #e4edf8; }
+QCalendarWidget QAbstractItemView { selection-background-color: #247761; }
+QComboBox QLineEdit { border: none; padding: 0; min-height: 28px; }
+QPushButton#nav { font-size: 14px; padding: 0 18px; min-height: 36px;
+    color: #acbfd5; background: transparent; }
+QPushButton#nav:checked { color: #7ae4c9; background: #193633; }
+QPushButton#nav:hover { background: #263447; }
 QLineEdit, QComboBox { background: #0e151f; border: 1px solid #39475c;
     border-radius: 9px; padding: 0 14px; min-height: 44px;
     selection-background-color: #287361; }
