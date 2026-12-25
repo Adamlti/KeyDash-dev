@@ -1,11 +1,12 @@
-"""Read-only dashboard with one explicit action to import local reports."""
+"""Offline dashboard for linked local reports and saved history."""
 
 import sys
 from collections.abc import Callable
 from datetime import date
+from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QSignalBlocker, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QDate, QSignalBlocker, QStandardPaths, Qt, QTime, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from keydash.application.billing import API, CSV
 from keydash.application.tracking import Series, Source, Tracker
-from keydash.domain import LIVE_MODELS, InputError
+from keydash.domain import LIVE_MODELS, BillingScope, InputError
 from keydash.presentation.charts import Chart, Period, Point, money
 from keydash.presentation.style import STYLE, label, mark
 
@@ -68,10 +69,19 @@ class ImportDialog(QDialog):
         )
         layout.addWidget(
             label(
+                "Keydash rereads this file at startup and on Refresh.\n"
                 "Matching dates replace the same figures for this account.\n"
                 "Other days and omitted columns stay unchanged.",
             ),
         )
+        self.link_info = label("")
+        self.link_info.setWordWrap(True)
+        layout.addWidget(self.link_info)
+        self.unlink = QPushButton("Unlink reports and keep history")
+        self.unlink.setObjectName("secondary")
+        layout.addWidget(self.unlink)
+        self.unlink.clicked.connect(self.stop_imports)
+        self.account.currentTextChanged.connect(self.show_links)
         self.error = label("", "error")
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
@@ -93,6 +103,35 @@ class ImportDialog(QDialog):
             if scope.provider == self.provider.currentText() and scope.source == CSV:
                 self.account.addItem(scope.account)
         self.account.setCurrentIndex(-1)
+        self.show_links()
+
+    def scope(self) -> BillingScope:
+        return BillingScope(
+            self.provider.currentText(),
+            self.account.currentText().strip(),
+            CSV,
+        )
+
+    def show_links(self) -> None:
+        names = []
+        for link in self.owner.links:
+            if link.scope == self.scope():
+                kind = "Usage" if link.usage else "Billing"
+                if link.billing and link.usage:
+                    kind = "Usage and billing"
+                names.append(f"{kind}   ·   {Path(link.path).name}")
+        self.link_info.setText("\n".join(names))
+        self.link_info.setVisible(bool(names))
+        self.unlink.setVisible(bool(names))
+
+    def stop_imports(self) -> None:
+        try:
+            self.owner.tracker.unlink(self.scope())
+        except Exception:
+            self.error.setText("Could not unlink reports. Check local storage.")
+            return
+        self.accept()
+        self.owner.links_changed(None)
 
     def load(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -117,7 +156,7 @@ class ImportDialog(QDialog):
             self.error.setText("Could not save the report. Check local storage.")
             return
         self.accept()
-        self.owner.reload(source)
+        self.owner.links_changed(source)
 
 
 def _display(
@@ -147,7 +186,7 @@ class TrackerWindow(QWidget):
         layout.setContentsMargins(32, 22, 32, 20)
         layout.setSpacing(16)
         layout.addLayout(self._header())
-        layout.addWidget(label("Usage & spending", "heading"))
+        layout.addLayout(self._heading())
         controls = QHBoxLayout()
         self.source = QComboBox()
         self.source.setAccessibleName("Saved history or account")
@@ -157,7 +196,7 @@ class TrackerWindow(QWidget):
         controls.addLayout(self.period)
         self.refresh = QPushButton("Reload local data")
         self.refresh.setObjectName("secondary")
-        self.refresh.clicked.connect(lambda: self.reload(self.source.currentData()))
+        self.refresh.clicked.connect(self.refresh_reports)
         controls.addWidget(self.refresh)
         layout.addLayout(controls)
         self.empty = self._welcome()
@@ -176,7 +215,72 @@ class TrackerWindow(QWidget):
         self.source.currentIndexChanged.connect(self.select)
         self.period.days.currentIndexChanged.connect(self.draw)
         self.period.end.dateChanged.connect(self.draw)
-        self.reload()
+        self.refresh_reports()
+
+    def _heading(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(label("Usage & spending", "heading"))
+        row.addStretch()
+        self.status = label("")
+        self.status.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        row.addWidget(self.status)
+        return row
+
+    def links_changed(self, selected: Source | None) -> None:
+        self.status.setToolTip("")
+        self.status.setStyleSheet("")
+        try:
+            self.links = self.tracker.links()
+        except Exception:
+            self.links = []
+            self.status.setText("Could not read links. Refresh to retry.")
+        else:
+            self.status.setText(
+                "Report linked for automatic refresh."
+                if selected
+                else "Reports unlinked. History kept.",
+            )
+        self.reload(selected or self.source.currentData())
+        self.refresh.setText("Refresh")
+
+    def refresh_reports(self) -> None:
+        self.status.setToolTip("")
+        self.status.setStyleSheet("")
+        self.refresh.setEnabled(False)
+        try:
+            self.links = self.tracker.links()
+            result = self.tracker.refresh()
+        except Exception:
+            self.links = []
+            self.status.setText("Refresh failed. Showing saved data.")
+            self.status.setStyleSheet("color: #ffaaa4;")
+        else:
+            if result.failed:
+                names = [
+                    f"{link.scope.provider} / {link.scope.account}"
+                    f" · {Path(link.path).name}"
+                    for link in result.failed
+                ]
+                self.status.setToolTip("<br>".join(escape(name) for name in names))
+                self.status.setStyleSheet("color: #ffaaa4;")
+                self.status.setText(
+                    f"Refresh failed for {len(names)} of {result.checked}."
+                    " Saved data kept. Hover for details.",
+                )
+            elif result.checked:
+                stamp = QTime.currentTime().toString("HH:mm:ss")
+                noun = "file" if result.checked == 1 else "files"
+                self.status.setText(f"{result.checked} {noun} refreshed at {stamp}")
+            else:
+                self.status.setText("Import a CSV once to enable automatic refresh.")
+        finally:
+            self.refresh.setEnabled(True)
+        self.reload(self.source.currentData())
+        self.refresh.setText(
+            "Refresh" if self.source.count() or self.links else "Reload local data",
+        )
 
     def _welcome(self) -> QFrame:
         frame = QFrame()
@@ -242,7 +346,7 @@ class TrackerWindow(QWidget):
         try:
             self.series = self.tracker.read(source)
         except Exception:
-            self.clear("Cannot read this history. Reload local data to retry.")
+            self.clear("Cannot read this history. Refresh to retry.")
             return
         dates = self.series.usage.keys() | self.series.charges.keys()
         if not dates:
@@ -297,6 +401,7 @@ def verify_window(service: Tracker) -> bool:
             window.tokens.isVisible()
             and window.tokens.amount.text() == "5"
             and window.spend.amount.text() == "$1.25"
+            and "1 file refreshed" in window.status.text()
         )
         app.exit(0 if ok else 1)
 

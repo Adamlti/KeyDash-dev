@@ -28,11 +28,16 @@ def _verify_frozen() -> int:
             directory = Path(temporary)
             report = directory / "daily.csv"
             report.write_text(
-                "date,requests,input_tokens,output_tokens,usd\n2026-03-01,1,2,3,1.25",
+                "date,requests,input_tokens,output_tokens,usd\n2026-03-01,1,0,0,0",
                 encoding="utf-8",
             )
             db = directory / "probe.db"
             tracker(db).import_file(report, "OpenAI", "Sample")
+            # The hidden dashboard must read the changed report on startup.
+            report.write_text(
+                "date,requests,input_tokens,output_tokens,usd\n2026-03-01,1,2,3,1.25",
+                encoding="utf-8",
+            )
             if not verify_window(tracker(db)):
                 return 11
     except Exception:

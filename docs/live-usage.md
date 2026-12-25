@@ -2,10 +2,14 @@
 
 Open **Keydash.exe** to see history saved by earlier versions on this PC.
 The tracker never sends prompts, connects to providers or requests credentials.
-It does not monitor other apps. **Reload local data** reads the local database.
+It does not monitor other apps. Every launch and every click on **Refresh**
+rereads the local reports you have linked, then updates the charts.
 Older credentials in Windows Credential Manager are left alone.
 
-## Import a daily report
+## Link a daily report once
+
+Earlier versions only stored the figures. Select each existing CSV once
+after upgrading so Keydash knows where to find it.
 
 1. Save your figures in a local UTF-8 CSV. Convert provider exports to one of
    the formats below. [Start with a blank template](usage-template.csv).
@@ -33,7 +37,29 @@ date rejects the whole file.
 Importing again replaces only the figures supplied for that provider,
 account and date. For instance, importing a correction to charges leaves
 usage intact. Use matching day boundaries for separate exports. Report dates
-are taken as written. Reimport to add activity since the last export.
+are taken as written.
+
+## Keep the dashboard current
+
+Save the next export at the same location and under the same name. Reopen
+Keydash or click **Refresh** to update all linked accounts. The timestamp
+shows when Keydash read the files. Your exports determine how recent the
+figures are. Keydash never downloads data or searches folders.
+
+For each account, the last file chosen for usage supplies usage, and the
+last file chosen for billing supplies charges. A combined file can supply
+both. Selecting a new billing file leaves the usage link intact. Keep the
+same headers when updating a file. If the layout or location changes,
+use **Import CSV** to select the new file.
+
+A missing or invalid file leaves the last good figures visible. Hover over
+the warning to identify the file. Other files still refresh. Restore the
+file and click **Refresh** to retry.
+
+Keydash saves the file paths in its local database. Keep each file dedicated
+to one provider and account. To stop reading an account's reports, open
+**Import CSV**, select the provider and account, and click **Unlink reports
+and keep history**. This leaves the files and saved figures in place.
 
 ## Read your charts
 
