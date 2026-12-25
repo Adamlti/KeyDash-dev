@@ -375,6 +375,8 @@ class Dashboard(QWidget):
         if isinstance(result, Card):
             self._display(result)
             self.status.setText("✓   Test complete. Usage recorded locally.")
+            if self.stack.currentWidget() == self.activity:
+                self.activity.reload()
         elif isinstance(result, RecordedWithoutCard):
             self._pending_totals.add(result.key_id)
             self._clear_card()

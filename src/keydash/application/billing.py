@@ -2,12 +2,13 @@
 
 import csv
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from io import StringIO
 
 from keydash.domain import (
     LIVE_MODELS,
+    REPORT_DAYS,
     BillingHistory,
     BillingScope,
     CostReader,
@@ -65,6 +66,8 @@ class BillingService:
         return self._history.accounts(provider, source)
 
     def charges(self, scope: BillingScope) -> list[DailyCharge]:
+        if not scope.account or contains_credential(scope.account):
+            return []
         return self._history.charges(scope)
 
     @staticmethod
@@ -79,10 +82,17 @@ class BillingService:
             message = "Choose a provider and a short account label without credentials."
             raise InputError(message)
 
-    def _save(self, scope: BillingScope, amounts: dict[date, Decimal]) -> int:
-        now = datetime.now(UTC)
+    def _save(
+        self,
+        scope: BillingScope,
+        amounts: dict[date, Decimal],
+        now: datetime,
+    ) -> int:
         rows = [DailyCharge(day, _micros(cost), now) for day, cost in amounts.items()]
-        self._history.save_charges(scope, rows)
+        window = None
+        if scope.source == API:
+            window = (now.date() - timedelta(days=REPORT_DAYS), now.date())
+        self._history.save_charges(scope, rows, window)
         return len(rows)
 
     def import_csv(self, scope: BillingScope, text: str) -> int:
@@ -92,13 +102,14 @@ class BillingService:
         except (ValueError, csv.Error):
             message = "Use date,usd and one USD total per date (YYYY-MM-DD)."
             raise InputError(message) from None
-        return self._save(scope, amounts)
+        return self._save(scope, amounts, datetime.now(UTC))
 
     def sync(self, scope: BillingScope, secret: Secret) -> int | Failure:
         self.validate(scope, API)
         if scope.provider not in ("OpenAI", "Anthropic"):
             return Failure.BLOCKED
-        result = self._reports.fetch(scope.provider, secret, datetime.now(UTC).date())
+        now = datetime.now(UTC)
+        result = self._reports.fetch(scope.provider, secret, now.date())
         if isinstance(result, Failure):
             return result
-        return self._save(scope, result)
+        return self._save(scope, result, now)

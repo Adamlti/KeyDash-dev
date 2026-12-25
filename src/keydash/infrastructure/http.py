@@ -113,7 +113,7 @@ class LiveHTTP:
             or billing == (payload is not None)
         ):
             return Failure.BLOCKED
-        headers = {}
+        headers = {"User-Agent": "Keydash/0.1.0"}
         if provider == "Anthropic":
             headers["anthropic-version"] = "2026-10-21" if billing else "2023-06-01"
             if billing:

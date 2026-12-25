@@ -11,6 +11,7 @@ _LOG = logging.getLogger("keydash")
 _CREDENTIAL = re.compile(
     r"test-key-not-real-|(?:sk-|AIza|AQ\.)[\w.-]+|\bBearer\s+", re.I,
 )
+ADMIN_KEY = re.compile(r"sk-(?:ant-)?admin")
 KEY_FORMATS = {
     "Anthropic": re.compile(r"sk-ant-[\w-]{16,}", re.ASCII),
     "OpenAI": re.compile(r"sk-(?!ant-)[\w-]{16,}", re.ASCII),

@@ -11,6 +11,7 @@ KeyId = NewType("KeyId", str)
 RequestId = NewType("RequestId", str)
 
 
+REPORT_DAYS = 30
 LIVE_MODELS = {
     "OpenAI": "gpt-5-mini",
     "Anthropic": "claude-haiku-4-5",
@@ -197,6 +198,7 @@ class BillingHistory(Protocol):
     def charges(self, scope: BillingScope) -> list[DailyCharge]: ...
     def save_charges(
         self, scope: BillingScope, rows: list[DailyCharge],
+        window: tuple[date, date] | None = None,
     ) -> None: ...
 
 

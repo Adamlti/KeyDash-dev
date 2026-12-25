@@ -142,7 +142,7 @@ class Billing(QWidget):
         if remote:
             self.instructions.setText(
                 "Read the last 30 completed UTC days using an authorized organization "
-                "key. Use a distinct account label. Matching dates will be updated.",
+                "key. Each account label has its own rolling 30-day report.",
             )
         else:
             self.instructions.setText(

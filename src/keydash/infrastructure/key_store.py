@@ -8,7 +8,7 @@ from uuid import uuid4
 from keyring.backends import Windows
 
 from keydash.domain import InputError, KeyId, Secret, StoreError
-from keydash.infrastructure.redaction import KEY_FORMATS
+from keydash.infrastructure.redaction import ADMIN_KEY, KEY_FORMATS
 
 DEMO = re.compile(r"test-key-not-real-[0-9]{4}")
 
@@ -27,7 +27,11 @@ class _Credential(Secret):
         return self._value
 
     def persist(self, backend: Windows.WinVaultKeyring, identity: KeyId) -> None:
-        backend.set_password(_service(identity), identity, self._value)
+        if ADMIN_KEY.match(self._value):
+            message = "Use an ordinary prompt key. Admin keys belong in Billing."
+            raise InputError(message)
+        target = _service(identity)
+        _protect(lambda: backend.set_password(target, identity, self._value))
 
 
 def identify(value: str) -> str:
@@ -80,7 +84,7 @@ class KeyStore:
     def save(self, identity: KeyId, secret: Secret) -> None:
         if not isinstance(secret, _Credential):
             raise StoreError
-        _protect(lambda: secret.persist(self._backend, identity))
+        secret.persist(self._backend, identity)
 
     def load(self, identity: KeyId) -> Secret:
         def retrieve() -> Secret:

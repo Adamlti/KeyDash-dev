@@ -5,24 +5,23 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 
 from keydash.adapters.live import failure_for
-from keydash.domain import Failure, Secret
+from keydash.domain import REPORT_DAYS, Failure, Secret
 from keydash.infrastructure.http import LiveHTTP
 
 MAX_PAGES = 12
-DAYS = 30
 MAX_USD = Decimal("1000000000000")
 MAX_SCALE = 24
 
 
 def _query(provider: str, end: date) -> dict[str, str]:
     stop = datetime.combine(end, time.min, tzinfo=UTC)
-    start = stop - timedelta(days=DAYS)
+    start = stop - timedelta(days=REPORT_DAYS)
     if provider == "OpenAI":
         return {
             "start_time": str(int(start.timestamp())),
             "end_time": str(int(stop.timestamp())),
             "bucket_width": "1d",
-            "limit": str(DAYS),
+            "limit": str(REPORT_DAYS),
         }
     return {
         "starting_at": start.isoformat(),
@@ -73,7 +72,7 @@ def _page(body: bytes, provider: str, end: date) -> tuple[dict[date, Decimal], s
     days: dict[date, Decimal] = {}
     for row in payload["data"]:
         day, value = _bucket(provider, row)
-        if not end - timedelta(days=DAYS) <= day < end or day in days:
+        if not end - timedelta(days=REPORT_DAYS) <= day < end or day in days:
             raise ValueError
         if value is not None:
             days[day] = value

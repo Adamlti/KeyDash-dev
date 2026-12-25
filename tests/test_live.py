@@ -79,6 +79,18 @@ def test_provider_dispatch(tmp_path, monkeypatch, provider, url, header, body):
     (request,) = seen
     assert request.method == "POST" and text.encode() in request.content
     assert request.headers[header].endswith(sample)
+    expected = " ".join(("Bearer", sample)) if provider == "OpenAI" else sample
+    matches = request.headers.get_list(header) == [expected]
+    assert matches
+    payload = json.loads(request.content)
+    limit = 256
+    if provider == "OpenAI":
+        assert payload["store"] is False
+        assert payload["max_output_tokens"] == limit
+    elif provider == "Anthropic":
+        assert payload["max_tokens"] == limit
+    else:
+        assert payload["generationConfig"]["maxOutputTokens"] == limit
     assert sample not in str(request.url) and sample.encode() not in request.content
     assert sample.encode() not in path.read_bytes()
     assert text.encode() not in path.read_bytes()
@@ -115,3 +127,23 @@ def test_demo_never_leaves_offline_transport(secret):
 
     http = LiveHTTP(mock_transport(unexpected))
     assert http.exchange("OpenAI", secret, payload={}) == Failure.BLOCKED
+
+
+def test_privileged_credentials_cannot_be_saved_as_prompt_keys(
+    rig, vault, monkeypatch, secret,
+):
+    monkeypatch.setattr(key_store, "ADMIN_KEY", key_store.DEMO)
+    with pytest.raises(InputError, match="Billing"):
+        rig.keys.add("Test", "Fake", secret)
+    assert not vault.values and not rig.keys.keys()
+
+
+def test_provider_mismatch_is_blocked_before_dispatch(monkeypatch, sample):
+    def unexpected(*_args):
+        pytest.fail("Credential routed to a different provider")
+
+    monkeypatch.setattr(key_store, "identify", lambda _: "Anthropic")
+    key = key_store.capture(lambda: sample, lambda: None, "Anthropic")
+    http = LiveHTTP(mock_transport(unexpected))
+    assert http.exchange("OpenAI", key, query={}) == Failure.BLOCKED
+    assert http.exchange("Gemini", key, payload={}) == Failure.BLOCKED

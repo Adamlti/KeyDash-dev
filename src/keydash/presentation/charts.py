@@ -104,9 +104,9 @@ class Bars(QWidget):
     def _paint(self, painter: QPainter) -> None:
         values = [sum(pair) for pair in self.points if pair is not None]
         low, high = min([0, *values]), max([0, *values])
-        height = self.height() - 38
+        height = self.height() - 52
         scale = height / max(high - low, 1)
-        zero = height + 10 + low * scale
+        zero = height + 24 + low * scale
         step = self.width() / len(self.points)
         width = min(step * 0.63, 38)
         painter.setPen(QColor("#344256"))
@@ -119,7 +119,7 @@ class Bars(QWidget):
                 self._caption(painter, max(24, x), self.height() - 24, caption)
             if pair and sum(pair) and len(self.points) <= WEEK:
                 text = money(pair[0]) if self.currency else f"{sum(pair):,}"
-                y = zero - max(0, sum(pair) * scale) - 12
+                y = zero - max(0, sum(pair) * scale) - 21
                 self._caption(painter, x, max(0, y), text)
 
     @staticmethod

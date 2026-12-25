@@ -69,8 +69,22 @@ class Ledger:
                 for day, cost, at in rows
             ]
 
-    def save_charges(self, scope: BillingScope, rows: list[DailyCharge]) -> None:
+    def save_charges(
+        self, scope: BillingScope, rows: list[DailyCharge],
+        window: tuple[date, date] | None = None,
+    ) -> None:
         with self._connect() as db:
+            if rows and window:
+                start, end = window
+                # Replace only the completed provider snapshot, in this transaction.
+                db.execute(
+                    "DELETE FROM charges WHERE provider=? AND account=? AND source=? "
+                    "AND day>=? AND day<?",
+                    (
+                        scope.provider, scope.account, scope.source,
+                        start.isoformat(), end.isoformat(),
+                    ),
+                )
             db.executemany(
                 """INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider, account, source, day) DO UPDATE SET

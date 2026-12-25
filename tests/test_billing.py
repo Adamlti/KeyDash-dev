@@ -86,7 +86,10 @@ def test_openai_costs_are_atomic_and_paged(tmp_path, monkeypatch, vault):
         Reply(200, b'{"data":[],"has_more":false}'),
     ]
     billing, credential, calls = billing_client(
-        tmp_path, monkeypatch, "OpenAI", replies,
+        tmp_path,
+        monkeypatch,
+        "OpenAI",
+        replies,
     )
     scope = BillingScope("OpenAI", "Main", API)
     assert billing.sync(scope, credential) == Failure.DENIED
@@ -112,7 +115,10 @@ def test_anthropic_cost_cents_and_rejected_currency(tmp_path, monkeypatch):
     ).encode()
     replies = [Reply(200, data), Reply(200, data.replace(b"USD", b"EUR"))]
     billing, credential, calls = billing_client(
-        tmp_path, monkeypatch, "Anthropic", replies,
+        tmp_path,
+        monkeypatch,
+        "Anthropic",
+        replies,
     )
     scope = BillingScope("Anthropic", "Main", API)
     assert billing.sync(scope, credential) == 1
@@ -123,3 +129,31 @@ def test_anthropic_cost_cents_and_rejected_currency(tmp_path, monkeypatch):
     assert calls[0].url.path == "/v1/organizations/analytics/cost"
     assert calls[0].url.host == "api.anthropic.com"
     assert "anthropic-beta" in calls[0].headers
+
+
+def test_missing_day_in_new_report_is_unknown(tmp_path, monkeypatch):
+    today = datetime.now(UTC).date()
+    first = int(
+        datetime.combine(
+            today - timedelta(days=2), datetime.min.time(), UTC,
+        ).timestamp(),
+    )
+    second = first + 86400
+    bucket = b'{"start_time":%d,"results":[{"amount":{"value":3,"currency":"usd"}}]}'
+    replies = [
+        Reply(
+            200,
+            b'{"data":['
+            + bucket % first
+            + b","
+            + bucket % second
+            + b'],"has_more":false}',
+        ),
+        Reply(200, b'{"data":[' + bucket % second + b'],"has_more":false}'),
+    ]
+    billing, credential, _ = billing_client(tmp_path, monkeypatch, "OpenAI", replies)
+    scope = BillingScope("OpenAI", "Main", API)
+    expected_days = 2
+    assert billing.sync(scope, credential) == expected_days
+    assert billing.sync(scope, credential) == 1
+    assert [row.day for row in billing.charges(scope)] == [today - timedelta(days=1)]
