@@ -1,4 +1,4 @@
-"""Build requests only for approved origins. The slice has no live transport."""
+"""Separate the offline exchange from fixed-destination production requests."""
 
 from collections.abc import Callable
 from contextlib import closing
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from keydash.domain import Failure, Prompt, Secret
+from keydash.domain import LIVE_MODELS, Failure, Prompt, Secret
 
 DEMO_ORIGIN = "https://demo.invalid"
 DEMO_URL = DEMO_ORIGIN + "/v1/test"
@@ -32,7 +32,13 @@ def mock_transport(respond: Responder) -> httpx.MockTransport:
 
 
 def _inject_auth(request: httpx.Request, secret: Secret) -> None:
-    request.headers["X-API-Key"] = secret.reveal()
+    value = secret.reveal()
+    if secret.provider == "OpenAI":
+        request.headers["Authorization"] = " ".join(("Bearer", value))
+    elif secret.provider == "Gemini":
+        request.headers["x-goog-api-key"] = value
+    else:
+        request.headers["X-API-Key"] = value
 
 
 def _approved(url: httpx.URL, confirmed: frozenset[str]) -> bool:
@@ -56,7 +62,7 @@ class OfflineHTTP:
     def send(self, url: str, prompt: Prompt, secret: Secret) -> Reply | Failure:
         try:
             endpoint = httpx.URL(url)
-            if not _approved(endpoint, self._confirmed):
+            if secret.provider != "Fake" or not _approved(endpoint, self._confirmed):
                 return Failure.BLOCKED
             request = httpx.Request(
                 "POST",
@@ -70,4 +76,59 @@ class OfflineHTTP:
                     return Failure.BLOCKED
                 return Reply(response.status_code, response.read())
         except (httpx.InvalidURL, httpx.HTTPError, OSError):
+            return Failure.UNAVAILABLE
+
+
+_PROMPTS = {
+    "OpenAI": "https://api.openai.com/v1/responses",
+    "Anthropic": "https://api.anthropic.com/v1/messages",
+    "Gemini": "https://generativelanguage.googleapis.com/v1beta/models/"
+    + LIVE_MODELS["Gemini"] + ":generateContent",
+}
+_COSTS = {
+    "OpenAI": "https://api.openai.com/v1/organization/costs",
+    "Anthropic": "https://api.anthropic.com/v1/organizations/analytics/cost",
+}
+
+
+class LiveHTTP:
+    """Use only catalog URLs. No cookies, environment proxies, redirects or retries."""
+
+    def __init__(self, transport: httpx.MockTransport | None = None) -> None:
+        self._transport = transport
+
+    def exchange(
+        self,
+        provider: str,
+        secret: Secret,
+        *,
+        payload: dict[str, object] | None = None,
+        query: dict[str, str] | None = None,
+    ) -> Reply | Failure:
+        billing = query is not None
+        catalog = _COSTS if billing else _PROMPTS
+        if (
+            provider not in catalog
+            or secret.provider != provider
+            or billing == (payload is not None)
+        ):
+            return Failure.BLOCKED
+        headers = {}
+        if provider == "Anthropic":
+            headers["anthropic-version"] = "2026-10-21" if billing else "2023-06-01"
+            if billing:
+                headers["anthropic-beta"] = "analytics-usage-cost-2026-08-24"
+        try:
+            request = httpx.Request(
+                "GET" if billing else "POST", catalog[provider],
+                params=query, json=payload, headers=headers,
+                extensions={"timeout": httpx.Timeout(30, connect=8).as_dict()},
+            )
+            _inject_auth(request, secret)
+            transport = self._transport or httpx.HTTPTransport(trust_env=False)
+            with transport, closing(transport.handle_request(request)) as response:
+                if response.is_redirect:
+                    return Failure.BLOCKED
+                return Reply(response.status_code, response.read())
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError):
             return Failure.UNAVAILABLE

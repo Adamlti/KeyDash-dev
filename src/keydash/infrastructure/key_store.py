@@ -8,17 +8,16 @@ from uuid import uuid4
 from keyring.backends import Windows
 
 from keydash.domain import InputError, KeyId, Secret, StoreError
+from keydash.infrastructure.redaction import KEY_FORMATS
 
 DEMO = re.compile(r"test-key-not-real-[0-9]{4}")
 
 
 class _Credential(Secret):
-    __slots__ = ("_value",)
+    __slots__ = ("_value", "provider")
 
     def __init__(self, value: str) -> None:
-        if not DEMO.fullmatch(value):
-            message = "Use the demo key format shown below."
-            raise InputError(message)
+        self.provider = identify(value)
         self._value = value
 
     def __repr__(self) -> str:
@@ -31,9 +30,27 @@ class _Credential(Secret):
         backend.set_password(_service(identity), identity, self._value)
 
 
-def capture(read: Callable[[], str], clear: Callable[[], None]) -> Secret:
+def identify(value: str) -> str:
+    if DEMO.fullmatch(value):
+        return "Fake"
+    for provider, pattern in KEY_FORMATS.items():
+        if pattern.fullmatch(value):
+            return provider
+    message = "Enter a valid credential for the selected provider."
+    raise InputError(message)
+
+
+def capture(
+    read: Callable[[], str],
+    clear: Callable[[], None],
+    provider: str = "Fake",
+) -> Secret:
     try:
-        return _Credential(read())
+        secret = _Credential(read())
+        if secret.provider != provider:
+            message = "Credential does not match the selected provider."
+            raise InputError(message)
+        return secret
     finally:
         clear()
 

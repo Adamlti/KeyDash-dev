@@ -1,10 +1,12 @@
 from collections.abc import Callable
 from datetime import UTC, date, datetime, tzinfo
+from typing import Protocol
 from uuid import uuid4
 
 from keydash.adapters.base import ProviderAdapter
 from keydash.application.accounting import PricingService, by_day, totals
 from keydash.domain import (
+    LIVE_MODELS,
     Card,
     Failure,
     History,
@@ -33,12 +35,21 @@ def _new_request_id() -> RequestId:
     return RequestId(uuid4().hex)
 
 
+class Capture(Protocol):
+    def __call__(
+        self,
+        read: Callable[[], str],
+        clear: Callable[[], None],
+        provider: str = "Fake",
+    ) -> Secret: ...
+
+
 class KeyService:
     def __init__(
         self,
         store: Store,
         history: History,
-        capture: Callable[[Callable[[], str], Callable[[], None]], Secret],
+        capture: Capture,
     ) -> None:
         self._store = store
         self._history = history
@@ -57,6 +68,9 @@ class KeyService:
     ) -> KeyRef:
         if provider not in PROVIDERS:
             message = "Choose a supported provider."
+            raise InputError(message)
+        if secret.provider not in ("Fake", provider):
+            message = "Credential does not match the selected provider."
             raise InputError(message)
         label = name.strip()
         project = project.strip() if project else None
@@ -101,10 +115,16 @@ class UsageService:
     ) -> None:
         self._keys = keys
         self._history = history
-        self._provider = provider
+        self._adapters: dict[str, ProviderAdapter] = {"Fake": provider}
         self._pricing = pricing
         self._clock = clock
         self._new_request_id = new_request_id
+
+    def connect(self, name: str, adapter: ProviderAdapter) -> None:
+        if name not in LIVE_MODELS:
+            message = "Unsupported live provider."
+            raise InputError(message)
+        self._adapters[name] = adapter
 
     def _entries(self, identity: KeyId) -> list[LedgerEntry]:
         return [row for row in self._history.entries() if row.key.id == identity]
@@ -119,26 +139,37 @@ class UsageService:
         self,
         key_id: KeyId,
         prompt: str,
+        *,
+        confirmed: str | None = None,
     ) -> Card | RecordedWithoutCard | Failure:
         key = self._keys.resolve(key_id)
         if (
             not prompt.strip()
             or not self._keys.safe_text(prompt)
-            or key.provider != "Fake"
+            or key.provider not in self._adapters
+            or key.provider not in ("Fake", confirmed)
         ):
-            message = "Enter a test prompt for a demo key."
+            message = "Check your prompt and confirm the live provider."
             raise InputError(message)
-        request = Prompt(self._new_request_id(), MODEL, prompt)
+        model = LIVE_MODELS.get(key.provider, MODEL)
+        request = Prompt(self._new_request_id(), model, prompt)
         secret = self._keys.credential(key_id)
         at = self._clock()
-        result = self._provider.test_prompt(request, secret)
+        if secret.provider != key.provider:
+            return Failure.BLOCKED
+        result = self._adapters[key.provider].test_prompt(request, secret)
         if result.failure is not None:
             report(result.failure)
             return result.failure
-        cost = self._pricing.cost(request.model, result.usage)
-        self._history.record(
-            LedgerEntry(request.id, key, request.model, at, result.usage, cost),
-        )
+        try:
+            cost = self._pricing.cost(request.model, result.usage)
+            self._history.record(
+                LedgerEntry(request.id, key, request.model, at, result.usage, cost),
+            )
+        except Exception:
+            if key.provider != "Fake":
+                return Failure.UNCERTAIN
+            raise
         # A read error after the commit must never invite another submission.
         try:
             return self.card(key_id)

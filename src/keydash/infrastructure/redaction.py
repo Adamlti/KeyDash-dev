@@ -8,7 +8,14 @@ from keydash.domain import Failure
 _LOG = logging.getLogger("keydash")
 
 
-_CREDENTIAL = re.compile(r"test-key-not-real-|(?:\bsk-|AIza)[\w-]+|\bBearer\s+", re.I)
+_CREDENTIAL = re.compile(
+    r"test-key-not-real-|(?:sk-|AIza|AQ\.)[\w.-]+|\bBearer\s+", re.I,
+)
+KEY_FORMATS = {
+    "Anthropic": re.compile(r"sk-ant-[\w-]{16,}", re.ASCII),
+    "OpenAI": re.compile(r"sk-(?!ant-)[\w-]{16,}", re.ASCII),
+    "Gemini": re.compile(r"(?:AIza|AQ\.)[\w.-]{16,}", re.ASCII),
+}
 
 
 def contains_credential(text: str) -> bool:

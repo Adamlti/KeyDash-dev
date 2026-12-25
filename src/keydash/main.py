@@ -6,19 +6,27 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from keydash.adapters.fake import FakeAdapter
+from keydash.adapters.live import LiveAdapter
 from keydash.application.accounting import PricingService
 from keydash.application.services import MODEL, KeyService, UsageService
-from keydash.domain import Price
+from keydash.domain import LIVE_MODELS, Price
+from keydash.infrastructure.http import LiveHTTP
 from keydash.infrastructure.key_store import KeyStore, capture
 from keydash.infrastructure.ledger import Ledger
 from keydash.presentation.window import launch, verify_window
 
 
-def services(path: Path) -> tuple[KeyService, UsageService]:
+def services(
+    path: Path, http: LiveHTTP | None = None,
+) -> tuple[KeyService, UsageService]:
     history = Ledger(path)
     keys = KeyService(KeyStore(), history, capture)
     rates = {MODEL: Price(Decimal("1.25"), Decimal("5"))}
-    return keys, UsageService(keys, history, FakeAdapter(), PricingService(rates))
+    usage = UsageService(keys, history, FakeAdapter(), PricingService(rates))
+    client = http or LiveHTTP()
+    for provider in LIVE_MODELS:
+        usage.connect(provider, LiveAdapter(provider, client))
+    return keys, usage
 
 
 def _verify_frozen() -> int:

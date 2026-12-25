@@ -11,8 +11,16 @@ KeyId = NewType("KeyId", str)
 RequestId = NewType("RequestId", str)
 
 
+LIVE_MODELS = {
+    "OpenAI": "gpt-5-mini",
+    "Anthropic": "claude-haiku-4-5",
+    "Gemini": "gemini-3.1-flash-lite",
+}
+
+
 class Secret(ABC):
     __slots__ = ()
+    provider: str
 
     @abstractmethod
     def reveal(self) -> str: ...
@@ -35,13 +43,15 @@ class InputError(ValueError):
 
 
 class Failure(StrEnum):
-    INVALID = "Invalid key. Check the demo credential."
+    INVALID = "Invalid key. Check the selected credential."
     LIMITED = "Request limit reached. Try again later."
     MALFORMED = "The provider returned an unreadable response."
     UNAVAILABLE = "The provider could not complete the request."
     BLOCKED = "Destination or redirect blocked."
     STORAGE = "Cannot read the key. Check Windows Credential Manager."
     LOCAL = "Could not complete the local operation."
+    UNCERTAIN = "Request may have been billed. Check provider activity before retrying."
+    DENIED = "Access denied. Check account permissions and model access."
 
 
 @dataclass(frozen=True, slots=True)
