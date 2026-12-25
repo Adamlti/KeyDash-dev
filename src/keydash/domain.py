@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import NewType, Protocol
@@ -176,3 +176,31 @@ class History(Protocol):
     def keys(self) -> list[KeyRef]: ...
     def record(self, entry: LedgerEntry) -> None: ...
     def entries(self) -> list[LedgerEntry]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BillingScope:
+    provider: str
+    account: str
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
+class DailyCharge:
+    day: date
+    micros: int
+    updated: datetime
+
+
+class BillingHistory(Protocol):
+    def accounts(self, provider: str, source: str) -> list[str]: ...
+    def charges(self, scope: BillingScope) -> list[DailyCharge]: ...
+    def save_charges(
+        self, scope: BillingScope, rows: list[DailyCharge],
+    ) -> None: ...
+
+
+class CostReader(Protocol):
+    def fetch(
+        self, provider: str, secret: Secret, end: date,
+    ) -> dict[date, Decimal] | Failure: ...

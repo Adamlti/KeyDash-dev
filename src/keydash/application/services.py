@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from keydash.adapters.base import ProviderAdapter
 from keydash.application.accounting import PricingService, by_day, totals
+from keydash.application.billing import BillingService
 from keydash.domain import (
     LIVE_MODELS,
     Card,
@@ -113,6 +114,7 @@ class UsageService:
         clock: Callable[[], datetime] = _now,
         new_request_id: Callable[[], RequestId] = _new_request_id,
     ) -> None:
+        self.billing: BillingService | None = None
         self._keys = keys
         self._history = history
         self._adapters: dict[str, ProviderAdapter] = {"Fake": provider}

@@ -1,0 +1,104 @@
+"""Account-wide USD reports. Never mix them with prompt estimates."""
+
+import csv
+import re
+from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from io import StringIO
+
+from keydash.domain import (
+    LIVE_MODELS,
+    BillingHistory,
+    BillingScope,
+    CostReader,
+    DailyCharge,
+    Failure,
+    InputError,
+    Secret,
+)
+from keydash.infrastructure.redaction import contains_credential
+
+API = "Provider"
+CSV = "CSV"
+MAX_LABEL = 40
+MAX_IMPORT = 1_000_000
+COLUMNS = ["date", "usd"]
+FIELD_COUNT = len(COLUMNS)
+
+
+def _micros(amount: Decimal) -> int:
+    with localcontext() as context:
+        context.prec = 64
+        return int((amount * 1_000_000).to_integral_value(rounding=ROUND_HALF_EVEN))
+
+
+def _parse_csv(text: str) -> dict[date, Decimal]:
+    if len(text) > MAX_IMPORT:
+        raise ValueError
+    rows = csv.reader(StringIO(text.lstrip("\ufeff")), strict=True)
+    if next(rows, None) != COLUMNS:
+        raise ValueError
+    parsed: dict[date, Decimal] = {}
+    for row in rows:
+        if not row:
+            continue
+        if len(row) != FIELD_COUNT or not re.fullmatch(
+            r"-?[0-9]{1,12}(?:\.[0-9]{1,12})?",
+            row[1],
+        ):
+            raise ValueError
+        day = date.fromisoformat(row[0])
+        if day.isoformat() != row[0] or day in parsed:
+            raise ValueError
+        parsed[day] = Decimal(row[1])
+    if not parsed:
+        raise ValueError
+    return parsed
+
+
+class BillingService:
+    def __init__(self, history: BillingHistory, reports: CostReader) -> None:
+        self._history = history
+        self._reports = reports
+
+    def accounts(self, provider: str, source: str) -> list[str]:
+        return self._history.accounts(provider, source)
+
+    def charges(self, scope: BillingScope) -> list[DailyCharge]:
+        return self._history.charges(scope)
+
+    @staticmethod
+    def validate(scope: BillingScope, source: str) -> None:
+        if (
+            scope.provider not in LIVE_MODELS
+            or scope.source != source
+            or not scope.account.strip()
+            or len(scope.account) > MAX_LABEL
+            or contains_credential(scope.account)
+        ):
+            message = "Choose a provider and a short account label without credentials."
+            raise InputError(message)
+
+    def _save(self, scope: BillingScope, amounts: dict[date, Decimal]) -> int:
+        now = datetime.now(UTC)
+        rows = [DailyCharge(day, _micros(cost), now) for day, cost in amounts.items()]
+        self._history.save_charges(scope, rows)
+        return len(rows)
+
+    def import_csv(self, scope: BillingScope, text: str) -> int:
+        self.validate(scope, CSV)
+        try:
+            amounts = _parse_csv(text)
+        except (ValueError, csv.Error):
+            message = "Use date,usd and one USD total per date (YYYY-MM-DD)."
+            raise InputError(message) from None
+        return self._save(scope, amounts)
+
+    def sync(self, scope: BillingScope, secret: Secret) -> int | Failure:
+        self.validate(scope, API)
+        if scope.provider not in ("OpenAI", "Anthropic"):
+            return Failure.BLOCKED
+        result = self._reports.fetch(scope.provider, secret, datetime.now(UTC).date())
+        if isinstance(result, Failure):
+            return result
+        return self._save(scope, result)

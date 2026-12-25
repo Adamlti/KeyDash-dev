@@ -3,15 +3,28 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from keydash.domain import KeyId, KeyRef, LedgerEntry, RequestId, Usage
+from keydash.domain import (
+    BillingScope,
+    DailyCharge,
+    KeyId,
+    KeyRef,
+    LedgerEntry,
+    RequestId,
+    Usage,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS keys (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL,
     project TEXT, mask TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS charges (
+    provider TEXT NOT NULL, account TEXT NOT NULL, source TEXT NOT NULL,
+    day TEXT NOT NULL, micros INTEGER NOT NULL, updated TEXT NOT NULL,
+    PRIMARY KEY(provider, account, source, day)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS requests (
     id TEXT NOT NULL, key_id TEXT NOT NULL REFERENCES keys(id),
@@ -34,6 +47,42 @@ class Ledger:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             yield db
+
+    def accounts(self, provider: str, source: str) -> list[str]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT account FROM charges WHERE provider=? AND source=? "
+                "ORDER BY account",
+                (provider, source),
+            )
+            return [row[0] for row in rows]
+
+    def charges(self, scope: BillingScope) -> list[DailyCharge]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT day, micros, updated FROM charges "
+                "WHERE provider=? AND account=? AND source=? ORDER BY day",
+                (scope.provider, scope.account, scope.source),
+            )
+            return [
+                DailyCharge(date.fromisoformat(day), cost, datetime.fromisoformat(at))
+                for day, cost, at in rows
+            ]
+
+    def save_charges(self, scope: BillingScope, rows: list[DailyCharge]) -> None:
+        with self._connect() as db:
+            db.executemany(
+                """INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider, account, source, day) DO UPDATE SET
+                    micros=excluded.micros, updated=excluded.updated""",
+                [
+                    (
+                        scope.provider, scope.account, scope.source,
+                        row.day.isoformat(), row.micros, row.updated.isoformat(),
+                    )
+                    for row in rows
+                ],
+            )
 
     def register(self, key: KeyRef) -> None:
         with self._connect() as db:

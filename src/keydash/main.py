@@ -5,9 +5,11 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from keydash.adapters.costs import CostReports
 from keydash.adapters.fake import FakeAdapter
 from keydash.adapters.live import LiveAdapter
 from keydash.application.accounting import PricingService
+from keydash.application.billing import BillingService
 from keydash.application.services import MODEL, KeyService, UsageService
 from keydash.domain import LIVE_MODELS, Price
 from keydash.infrastructure.http import LiveHTTP
@@ -26,6 +28,7 @@ def services(
     client = http or LiveHTTP()
     for provider in LIVE_MODELS:
         usage.connect(provider, LiveAdapter(provider, client))
+    usage.billing = BillingService(history, CostReports(client))
     return keys, usage
 
 
