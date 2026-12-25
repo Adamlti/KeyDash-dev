@@ -60,6 +60,45 @@ def _usage(provider: str, data: dict) -> Usage | None:
     return Usage(inputs, _number(counts["output_tokens"]))
 
 
+def _response_item(provider: str, item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if provider == "Gemini":
+        if "content" not in item:
+            reason = item.get("finishReason")
+            return isinstance(reason, str) and bool(reason)
+        content = item["content"]
+        if not isinstance(content, dict):
+            return False
+        parts = content.get("parts")
+        return isinstance(parts, list) and bool(parts) and all(
+            isinstance(part, dict) and bool(part) for part in parts
+        )
+    kind = item.get("type")
+    if kind == "text":
+        return isinstance(item.get("text"), str)
+    return isinstance(kind, str) and bool(kind)
+
+
+def _recognized(provider: str, data: dict, usage: Usage | None) -> bool:
+    if provider == "OpenAI":
+        if data.get("status") not in (None, "completed", "incomplete"):
+            return False
+        field, marker = "output", data.get("object") == "response"
+    elif provider == "Anthropic":
+        field, marker = "content", data.get("type") == "message"
+    else:
+        field, marker = "candidates", True
+    if field not in data:
+        return usage is not None
+    items = data[field]
+    if not marker or not isinstance(items, list):
+        return False
+    if provider != "OpenAI" and not items:
+        return False
+    return all(_response_item(provider, item) for item in items)
+
+
 def _parse(provider: str, reply: Reply) -> PromptResult:
     failure = failure_for(reply.status)
     if failure:
@@ -70,7 +109,10 @@ def _parse(provider: str, reply: Reply) -> PromptResult:
             return PromptResult(failure=Failure.MALFORMED)
         if data.get("error") is not None or data.get("status") == "failed":
             return PromptResult(failure=Failure.UNAVAILABLE)
-        return PromptResult(usage=_usage(provider, data))
+        usage = _usage(provider, data)
+        if not _recognized(provider, data, usage):
+            return PromptResult(failure=Failure.MALFORMED)
+        return PromptResult(usage=usage)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return PromptResult(failure=Failure.MALFORMED)
 

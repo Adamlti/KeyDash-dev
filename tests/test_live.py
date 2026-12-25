@@ -147,3 +147,57 @@ def test_provider_mismatch_is_blocked_before_dispatch(monkeypatch, sample):
     http = LiveHTTP(mock_transport(unexpected))
     assert http.exchange("OpenAI", key, query={}) == Failure.BLOCKED
     assert http.exchange("Gemini", key, payload={}) == Failure.BLOCKED
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "valid"),
+    [
+        (
+            "OpenAI", "https://api.openai.com/v1/responses",
+            {"object": "response", "status": "completed", "output": []},
+        ),
+        (
+            "Anthropic", "https://api.anthropic.com/v1/messages",
+            {"type": "message", "content": [{"type": "text", "text": "demo"}]},
+        ),
+        (
+            "Gemini", "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-3.1-flash-lite:generateContent",
+            {"candidates": [{"finishReason": "STOP"}]},
+        ),
+    ],
+)
+def test_unrecognized_success_never_counts_as_usage(
+    tmp_path, monkeypatch, sample, provider, url, valid,
+):
+    body: dict[str, object] = {}
+    http, seen = stub(monkeypatch, url, body)
+    path = tmp_path / "history.db"
+    keys, usage = services(path, http)
+    key = live_key(keys, provider, sample, monkeypatch)
+    result = usage.test_prompt(key.id, "first", confirmed=provider)
+    assert result == Failure.MALFORMED
+    assert not Ledger(path).entries() and len(seen) == 1
+    field = {"OpenAI": "output", "Anthropic": "content", "Gemini": "candidates"}
+    invalid_members: tuple[object, ...] = (None, {}, 7, "bad")
+    for member in invalid_members:
+        body.update(valid)
+        body[field[provider]] = [member]
+        before = len(seen)
+        result = usage.test_prompt(key.id, "malformed", confirmed=provider)
+        assert result == Failure.MALFORMED
+        assert len(seen) == before + 1 and not Ledger(path).entries()
+    body.update(valid)
+    result = usage.test_prompt(key.id, "second", confirmed=provider)
+    assert isinstance(result, Card)
+    assert result.totals.requests == 1
+    assert result.totals.usage is None and result.totals.cost is None
+
+
+@pytest.mark.parametrize("provider", list(LIVE_MODELS))
+def test_bad_key_formats_are_rejected_without_mocking_identification(provider, sample):
+    for value in (sample, "", "invalid", "line\nbreak", " " * 30):
+        field = [value]
+        with pytest.raises(InputError):
+            key_store.capture(field.copy().pop, field.clear, provider)
+        assert not field
