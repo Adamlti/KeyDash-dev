@@ -1,0 +1,3 @@
+start_time,end_time,num_model_requests,input_tokens,output_tokens,input_cached_tokens,model
+1767225600,1767312000,4,280,80,10,A
+1767225600,1767312000,1,20,10,0,B

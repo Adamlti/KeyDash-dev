@@ -21,8 +21,10 @@ from PySide6.QtWidgets import (
 )
 
 from keydash.application.billing import API, CSV
+from keydash.application.collection import APPS
 from keydash.application.tracking import Series, Source, Tracker
 from keydash.domain import LIVE_MODELS, BillingScope, InputError
+from keydash.presentation.apps import AppControls
 from keydash.presentation.charts import Chart, Period, Point, money
 from keydash.presentation.style import STYLE, label, mark
 
@@ -45,7 +47,7 @@ class ImportDialog(QDialog):
         layout.setSpacing(12)
         layout.addWidget(label("Import daily report", "title"))
         layout.addWidget(
-            label("Choose a local daily CSV or a supported provider report."),
+            label("Daily CSV or provider export  ·  CSV, JSON or NDJSON"),
         )
         self.provider = QComboBox()
         self.provider.addItems(list(LIVE_MODELS))
@@ -58,7 +60,7 @@ class ImportDialog(QDialog):
         layout.addWidget(self.provider)
         layout.addWidget(label("Account", "field"))
         layout.addWidget(self.account)
-        layout.addWidget(label("Accepted CSV headers", "field"))
+        layout.addWidget(label("Standard daily CSV headers", "field"))
         layout.addWidget(
             label(
                 "date,requests,input_tokens,output_tokens,usd\n"
@@ -274,10 +276,11 @@ class TrackerWindow(QWidget):
                 noun = "file" if result.checked == 1 else "files"
                 self.status.setText(f"{result.checked} {noun} refreshed at {stamp}")
             else:
-                self.status.setText("Import a CSV once to enable automatic refresh.")
+                self.status.setText("No billing or usage reports linked.")
         finally:
             self.refresh.setEnabled(True)
         self.reload(self.source.currentData())
+        self.apps.start()
         self.refresh.setText(
             "Refresh" if self.source.count() or self.links else "Reload local data",
         )
@@ -290,7 +293,7 @@ class TrackerWindow(QWidget):
         panel.setSpacing(14)
         self.message = label("", "title")
         panel.addWidget(self.message)
-        panel.addWidget(label("OpenAI, Anthropic or Gemini   ·   Daily totals in CSV"))
+        panel.addWidget(label("OpenAI, Anthropic or Gemini   ·   Local files only"))
         return frame
 
     def _header(self) -> QHBoxLayout:
@@ -299,11 +302,29 @@ class TrackerWindow(QWidget):
         top.addWidget(mark(brand=True))
         top.addWidget(label("Keydash", "brand"))
         top.addStretch()
+        self.apps = AppControls(self, self.tracker.collector)
+        self.apps.selected.connect(self.app_selected)
+        self.apps.changed.connect(self.update_app)
+        top.addWidget(self.apps.status)
         top.addWidget(label("Offline only", "badge"))
+        top.addWidget(self.apps.button)
         self.import_button = QPushButton("Import CSV")
         self.import_button.clicked.connect(self.open_import)
         top.addWidget(self.import_button)
         return top
+
+    def app_selected(self, scope: BillingScope) -> None:
+        self.reload(Source(scope))
+        self.refresh.setText("Refresh")
+
+    def update_app(self) -> None:
+        source = self.source.currentData()
+        if source and source.scope.source in APPS:
+            end = self.period.end.date()
+            latest = max(self.series.usage, default=None)
+            self.select()
+            if latest and end != QDate(latest):
+                self.period.end.setDate(end)
 
     def open_import(self) -> None:
         self.dialog = ImportDialog(self)
@@ -341,7 +362,7 @@ class TrackerWindow(QWidget):
     def select(self) -> None:
         source = self.source.currentData()
         if not source:
-            self.clear("Import a CSV to view daily usage and spending.")
+            self.clear("Link a folder in Local apps or import a report.")
             return
         try:
             self.series = self.tracker.read(source)
@@ -366,6 +387,8 @@ class TrackerWindow(QWidget):
         rows = self.series.usage
         charges = self.series.charges
         local = self.source.currentData().identity is not None
+        app = self.source.currentData().scope.source in APPS
+        self.requests.title.setText("Usage events" if app else "Requests")
         requests = [
             (rows[d].requests, 0) if d in rows and rows[d].requests_known else None
             for d in days
@@ -387,6 +410,8 @@ class TrackerWindow(QWidget):
         for chart in (self.tokens, self.requests, self.spend):
             chart.show()
         prefix = "Local history" if local else "Subtotals for reported days"
+        if app:
+            prefix = "Local app records    ·    Billing is separate"
         self.note.setText(
             f"{prefix}    ·    Gray = unknown    ·    Gold = credit"
             "    ·    Hover for daily values",

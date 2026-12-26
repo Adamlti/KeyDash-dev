@@ -4,7 +4,11 @@
 
 **Track API usage and spending offline on Windows.** Keydash charts daily requests, input and output tokens, and reported USD charges for OpenAI, Anthropic and Gemini.
 
-Link a local CSV once. Keydash reads it at startup and whenever you click **Refresh**. It never asks for API keys, sends prompts, contacts providers or monitors other apps. To see new activity, save an updated export in the same place.
+Choose **Local apps** to collect usage from Codex, Claude Code, Gemini CLI or your own app’s local logs. Keydash checks linked folders at startup, on **Refresh** and every 30 seconds while open. It never asks for API keys, sends prompts, contacts providers or intercepts traffic.
+
+For reported charges, use **Import CSV**. It also accepts supported JSON reports. Linked exports refresh on startup and on **Refresh**. Save newer exports in the same place to update the figures.
+
+[Connect an app](docs/collection.md#connect-a-local-app) · [Provider formats and test results](docs/collection.md#provider-exports)
 
 [Quick start](#quick-start) · [Sample CSV](docs/example-usage.csv) · [Blank template](docs/usage-template.csv) · [Troubleshooting](#troubleshooting) · [Build for Windows](#build-for-windows)
 
@@ -30,12 +34,20 @@ python -m keydash.main
 
 1. Save [example-usage.csv](docs/example-usage.csv) locally or use the copy in the repository’s `docs` folder.
 2. Click **Import CSV**, select **OpenAI** and enter `Example dev` as the account label.
-3. Click **Choose CSV and import** and select the sample. Expect **24,000 tokens**, **30 requests** and **$1.15** in net charges.
+3. Click **Choose report and import** and select the sample. Expect **24,000 tokens**, **30 requests** and **$1.15** in net charges.
 
 The dashboard opens on the latest saved day, March 4 in this example. Choose **7, 14 or 30 days** and hover over a bar for details. The default view shows **3 of 14 days** because the sample contains three daily rows.
 
 - **March 3 is missing.** Gray marks a day with no report. It contributes nothing to the subtotal.
 - **March 4 has zero requests.** The report explicitly records zero usage and a **$0.05 credit**, shown in gold.
+
+## Try automatic collection
+
+1. Open **Local apps**, select **App log** and **OpenAI**, and enter `Example writer`.
+2. Click **Choose folder and start** and select [docs/examples/writer](docs/examples/writer). The dashboard should show **2 usage events** and **250 tokens**.
+3. To disconnect, open **Local apps**, select the source, and click **Stop collecting and keep history**.
+
+App logs and provider bills stay in separate views. The app counts observed usage events. Only provider reports supply reported charges. See [how to connect real sessions](docs/collection.md).
 
 ## Prepare your own report
 
@@ -79,7 +91,7 @@ See the [report guide](docs/live-usage.md) for more examples and upgrade instruc
 
 ## Privacy and backups
 
-Keydash stores daily figures, account labels and linked file paths in `%LOCALAPPDATA%\Keydash\demo.db`. The database name preserves compatibility with earlier versions. Close Keydash before copying the database for backup. Back up your original CSVs separately.
+Keydash stores daily figures, account labels, linked paths and app usage events with hashed identifiers in `%LOCALAPPDATA%\Keydash\demo.db`. The database name preserves compatibility with earlier versions. Keydash parses selected session logs locally and discards chat content. Close Keydash before copying the database for backup. Back up your original reports separately.
 
 Keep personal reports outside the repository. For bug reports, reproduce the problem with the sample and omit credentials, private paths and billing exports.
 

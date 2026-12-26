@@ -113,6 +113,9 @@ def main() -> None:
         "keydash.presentation.window",
         "keydash.presentation.charts",
         "keydash.application.tracking",
+        "keydash.application.collection",
+        "keydash.application.exports",
+        "keydash.presentation.apps",
         "keydash.infrastructure.key_store",
         "keyring.backends.Windows",
     }

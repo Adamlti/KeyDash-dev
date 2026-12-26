@@ -1,0 +1,2 @@
+{"provider":"OpenAI","timestamp":"2026-03-09T10:00:00Z","request_id":"example-1","input_tokens":80,"output_tokens":20}
+{"provider":"OpenAI","timestamp":"2026-03-09T11:15:00Z","request_id":"example-2","input_tokens":120,"output_tokens":30}

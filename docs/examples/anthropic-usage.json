@@ -1,0 +1,19 @@
+{
+  "data": [{
+    "starting_at": "2026-09-03T00:00:00Z",
+    "ending_at": "2026-09-04T00:00:00Z",
+    "usage": {
+      "uncached_input_tokens": 1284500,
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 215300
+      },
+      "cache_read_input_tokens": 3200000,
+      "output_tokens": 891000,
+      "total_tokens": 5590800,
+      "requests": 4210
+    }
+  }],
+  "has_more": false,
+  "next_page": null
+}

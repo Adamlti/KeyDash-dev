@@ -2,8 +2,9 @@
 
 Open **Keydash.exe** to see history saved by earlier versions on this PC.
 The tracker never sends prompts, connects to providers or requests credentials.
-It does not monitor other apps. Every launch and every click on **Refresh**
-rereads the local reports you have linked, then updates the charts.
+Every launch and every click on **Refresh** rereads the local reports
+you have linked, then updates the charts. **Local apps** also checks selected
+log folders every 30 seconds. See [collection and provider formats](collection.md).
 Older credentials in Windows Credential Manager are left alone.
 
 ## Link a daily report once
@@ -16,7 +17,7 @@ after upgrading so Keydash knows where to find it.
 2. Click **Import CSV**, select OpenAI, Anthropic or Gemini and type a short
    account label. Use a different label for each organization or project.
    Keep credentials and personal data out of both labels and files.
-3. Click **Choose CSV and import**. Pick a file stored directly on your device.
+3. Click **Choose report and import**. Pick a file stored directly on your device.
    Copy files from shares, linked folders or cloud drives to local storage first.
 
 Example with fictional daily totals
