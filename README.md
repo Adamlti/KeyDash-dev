@@ -69,7 +69,7 @@ Use `YYYY-MM-DD` dates, nonnegative whole counts and plain USD decimals. Enter c
 
 ## Keep reports current
 
-Save each updated export under the same name in the same local folder. Reopen Keydash or click **Refresh** to reread all linked accounts. The refresh time shows when Keydash read the files. The latest date in each report tells you how recent the figures are.
+Save each updated export under the same name in the same local folder. Reopen Keydash or click **Refresh** to reread all linked accounts. The refresh time shows when Keydash read the files. **Latest saved** shows how recent the usage and billing figures are separately. Missing days stay unknown.
 
 | Action | Result |
 | --- | --- |
@@ -82,8 +82,10 @@ Save each updated export under the same name in the same local folder. Reopen Ke
 
 | Symptom | What to do |
 | --- | --- |
+| Conflicting app records | Move outdated copies outside the linked folder and refresh. Keydash keeps any last accepted value while files disagree. [How conflicts and gaps work](docs/collection.md#resolve-warnings) |
+| Old or missing usage | Check when the app last recorded usage. Verify the linked folder and supported format. An idle app can also trigger the 24-hour warning. |
 | Refresh shows a warning | Hover over the warning to identify the file. Restore it and click **Refresh**, or use **Import CSV** if its path or columns changed. Other files still refresh. |
-| Import rejects a report | Check the header, column order and dates. Combine duplicate dates and keep the file within 1,000,000 characters. An invalid row rejects the whole file and preserves your saved figures. |
+| Import rejects a report | Check the header, column order and dates. Remove repeated rows or buckets, verify the service on Google Cloud exports and keep the file within 1,000,000 characters. An invalid row rejects the whole file and preserves your saved figures. |
 | The file is on a share or cloud drive | Copy it to a local folder outside the repository. Keydash rejects network shares, linked directories and online-only files. |
 | Older figures appear but never update | Earlier versions saved figures without file locations. Use **Import CSV** once for each report to link it. |
 

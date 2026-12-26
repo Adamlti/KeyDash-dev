@@ -24,8 +24,10 @@ from keydash.application.collection import (
     GEMINI,
     Collector,
     Scan,
+    SourceHealth,
 )
-from keydash.domain import LIVE_MODELS, InputError
+from keydash.domain import LIVE_MODELS, BillingScope, InputError
+from keydash.presentation.health import app_summary
 from keydash.presentation.style import label
 
 INTERVAL = 30_000
@@ -149,6 +151,7 @@ class _ScanJob(QRunnable):
 class AppControls(QObject):
     selected = Signal(object)
     changed = Signal()
+    checked = Signal()
 
     def __init__(self, owner: QWidget, collector: Collector) -> None:
         super().__init__(owner)
@@ -163,6 +166,7 @@ class AppControls(QObject):
         )
         self.button.clicked.connect(self.open_dialog)
         self.status = label("")
+        self.details: dict[BillingScope, SourceHealth] = {}
         self.timer = QTimer(self)
         self.timer.setInterval(INTERVAL)
         self.timer.timeout.connect(self.start)
@@ -179,6 +183,7 @@ class AppControls(QObject):
         self.dialog.open()
 
     def link_changed(self) -> None:
+        self.details.pop(self.dialog.selected, None)
         self.selected.emit(self.dialog.selected)
         self.start()
 
@@ -191,6 +196,7 @@ class AppControls(QObject):
             self.status.setText("Cannot read app links")
             return
         if not active:
+            self.details.clear()
             self.timer.stop()
             self.status.clear()
             self.status.setToolTip("")
@@ -208,16 +214,20 @@ class AppControls(QObject):
         self.job = None
         self.button.setEnabled(True)
         self.status.setToolTip("")
+        self.details = {h.scope: h for h in result.details} if result else {}
+        issues = []
+        for scope, health in self.details.items():
+            summary, warning = app_summary(health)
+            if warning:
+                issues.append(escape(f"{scope.source} / {scope.account} · {summary}"))
         if result is None or result.failed:
             self.status.setText("App log error · retry in 30s")
-            if result:
-                self.status.setToolTip(
-                    "<br>".join(
-                        escape(f"{scope.source} / {scope.account}")
-                        for scope in result.failed
-                    ),
-                )
+        elif issues:
+            self.status.setText(f"Check app logs ({len(issues)})")
         else:
             self.status.setText("App checks every 30s")
+        self.status.setToolTip("<br>".join(issues))
+        self.status.setStyleSheet("color: #ffc880;" if issues or result is None else "")
         if result and result.updated:
             self.changed.emit()
+        self.checked.emit()

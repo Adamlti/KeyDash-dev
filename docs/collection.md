@@ -22,8 +22,25 @@ Gemini dates use Pacific time. Other app events use UTC.
 Keydash scans up to three subfolder levels for Codex and Claude Code and two
 for Gemini CLI. It skips hidden dot directories, network paths and linked
 folders. One file may be up to 128 MiB. Each JSONL line may be up to 16 Mi
-characters. A malformed line leaves that file’s previous records intact. The
-next scan retries it. Hover over a warning for the affected app and label.
+characters. A malformed line pauses updates to that folder until the next
+successful scan. Other folders continue updating. Hover over the app warning
+to identify affected sources.
+
+### Resolve warnings
+
+- The latest accepted event shows when the app recorded usage in UTC. After
+  24 hours without a newer event, check whether the app was idle or stopped
+  writing logs. A successful scan can still find no matching files or no
+  recognized usage. Check the folder, file format and app history settings.
+- Copies of the same event count once. The last revision within a file wins.
+  If files disagree about a timestamp or token counts, Keydash keeps any
+  previously saved value and skips new disputed events. It still imports
+  undisputed events. Move obsolete copies outside the linked folder and
+  click **Refresh**. Changing a file’s modification time cannot settle a dispute.
+- A gap in Codex token history can hide events. For two samples on the same
+  UTC day, Keydash uses the change in cumulative counts. At a day boundary
+  or on the first sample, it uses the last event counts when supplied.
+  A discrepancy triggers a warning. Event counts cover observed changes only.
 
 Session logs can include prompts, replies and tool results. Choose only
 folders you are authorized to read. Keydash parses records in memory and saves
@@ -60,10 +77,17 @@ to avoid double counting. Use USD only.
 | --- | --- | --- |
 | OpenAI | Daily UTC usage and cost JSON buckets, the Cookbook report, or CSV with `start_time` (Unix seconds) or `start_time_iso` and either `num_model_requests,input_tokens,output_tokens` or `amount_currency,amount_value` | Cached inputs are already included. Dollar line items and credits sum by day. |
 | Anthropic | Daily UTC JSON rows with `starting_at`, `ending_at` and `usage`, `cost` or legacy `results`. CSV with `usage_date` and `cost_usd` or `input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens`. Usage CSV may include `requests` and `cost_usd`. | JSON amount is in fractional cents. CSV cost is in dollars. Missing request counts stay unknown. |
-| Gemini | Google Cloud Billing standard export as a JSON array or newline-delimited objects. Each row needs `service.description` of Gemini API or Generative Language API, `usage_start_time`, `currency`, `cost` and a `credits` array. A daily CSV with `Date,Subtotal (USD)` is also accepted. | Filter to Gemini before exporting. JSON uses Pacific dates and sums signed credits with cost. Billing alone has no request or token totals. |
+| Gemini | Google Cloud Billing standard export as a JSON array or newline-delimited objects. Each row needs `service.description` of Gemini API or Generative Language API, `usage_start_time`, `currency`, `cost` and a `credits` array. Daily CSV requires `Date,Service,Subtotal (USD)`. `Service description` is also accepted in place of `Service`. | Filter to Gemini before exporting. JSON uses Pacific dates and sums signed credits with cost. Billing alone has no request or token totals. |
 
-Use exact column names and ISO dates. Multiple provider rows on the same date
-are added together, so exclude summary rows and repeated copies. For OpenAI
+Use exact column names and ISO dates. Separate line items on one day are
+added together. Exclude summary rows. A repeated row, a second OpenAI bucket
+for the same day, or a repeated Anthropic group for the same day and metric
+rejects the report. Keep usage and costs in separate OpenAI result lists.
+Use one amount format per list. Use one Anthropic format per
+file, either legacy results or grouped records. Google Cloud CSV must identify
+a supported Gemini service on every row. For a
+verified Gemini-only total without a service column, use the standard
+`date,usd` template. Failed imports leave saved figures unchanged. For OpenAI
 and Anthropic bucket responses, combine all pages before import, retaining
 one `data` array with `has_more` false and no next cursor. Keydash rejects
 incomplete pagination and intervals other than one UTC day. For other formats

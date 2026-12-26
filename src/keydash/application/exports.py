@@ -122,20 +122,113 @@ def _reject() -> None:
     raise InputError(message)
 
 
+def _stable(value: object) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _canonical(row: Record) -> Record:
+    # Only descend into measurement fields. Labels and project IDs are opaque.
+    result: Record = {}
+    for name, value in row.items():
+        if name == "credits":
+            result[name] = sorted((_canonical(c) for c in items(value)), key=_stable)
+        elif name == "amount" and isinstance(value, dict):
+            amount = record(value)
+            result[name] = {
+                **amount,
+                "value": _scalar("amount_value", amount["value"]),
+                "currency": _scalar("currency", amount["currency"]),
+            }
+        elif name == "cache_creation" and isinstance(value, dict):
+            result[name] = _canonical(record(value))
+        else:
+            result[name] = _scalar(name, value)
+    return result
+
+
+def _scalar(name: str, value: object) -> object:
+    if _column(name) in ("currency", "amount currency"):
+        return str(value).upper()
+    if name in (
+        "start_time",
+        "start_time_iso",
+        "end_time",
+        "end_time_iso",
+        "usage_date",
+        "Date",
+    ):
+        return _daily(value).isoformat()
+    if name in ("usage_start_time", "usage_end_time"):
+        return instant(value).isoformat()
+    counter = name.endswith("_tokens") or name in ("num_model_requests", "requests")
+    money = name in (
+        "amount",
+        "amount_value",
+        "cost",
+        "cost_usd",
+        "Subtotal (USD)",
+    )
+    if counter and isinstance(value, str) and value.isdecimal():
+        return count(value)
+    if money and (
+        isinstance(value, Decimal)
+        or re.fullmatch(r"-?[0-9]{1,12}(?:[.][0-9]{1,24})?", str(value))
+    ):
+        value = str(_usd("USD", value).normalize() or 0)
+    return value
+
+
 def _distinct(rows: Iterable[Record]) -> Iterator[Record]:
     seen: set[str] = set()
     for row in rows:
-        key = json.dumps(row, sort_keys=True, default=str)
+        key = _stable(_canonical(row))
         if key in seen:
             _reject()
         seen.add(key)
         yield row
 
 
+def _check_amounts(row: Record, *allowed: str) -> None:
+    # Reject a second known billing schema instead of silently choosing one.
+    fields = {
+        "amount",
+        "amount value",
+        "amount currency",
+        "usd",
+        "cost usd",
+        "cost",
+        "costs",
+        "subtotal (usd)",
+        "total usd",
+        "total (usd)",
+    }
+    if any(_column(k) in fields and k not in allowed for k in row):
+        _reject()
+
+
+def _has_usage(row: Record) -> bool:
+    return any(
+        _column(k).endswith(("tokens", "requests"))
+        or _column(k) in ("usage", "cache creation")
+        for k in row
+    )
+
+
+def _openai_rows(rows: object) -> Iterator[Record]:
+    entries = items(rows)
+    formats = {("amount" in r, _has_usage(r)) for r in entries}
+    if len(formats) > 1:
+        _reject()
+    yield from _distinct(entries)
+
+
 def _openai(out: Report, day: date, row: Record, section: str = "") -> None:
+    _check_amounts(row, "amount", "amount_value", "amount_currency")
     amounts = {"amount_value", "amount_currency"} & row.keys()
-    usage = {"num_model_requests", "input_tokens", "output_tokens"} & row.keys()
-    if sum((bool(amounts), "amount" in row, bool(usage))) != 1:
+    usage = _has_usage(row)
+    if "usage" in row:
+        _reject()
+    if sum((bool(amounts), "amount" in row, usage)) != 1:
         _reject()
     if section and section != ("usage" if usage else "costs"):
         _reject()
@@ -143,6 +236,7 @@ def _openai(out: Report, day: date, row: Record, section: str = "") -> None:
         _reject()
     if "amount" in row:
         amount = record(row["amount"])
+        _check_amounts(amount)
         out.charge(day, _usd(amount["currency"], amount["value"]))
     elif "amount_value" in row:
         out.charge(day, _usd(row["amount_currency"], row["amount_value"]))
@@ -155,17 +249,9 @@ def _openai(out: Report, day: date, row: Record, section: str = "") -> None:
         )
 
 
-def _anthropic(out: Report, day: date, row: Record) -> None:
-    if "amount" in row:
-        if {
-            "input_tokens",
-            "uncached_input_tokens",
-            "output_tokens",
-            "cost_usd",
-        } & row.keys():
-            _reject()
-        out.charge(day, _usd(row["currency"], row["amount"]) / 100)
-        return
+def _anthropic_usage(out: Report, day: date, row: Record) -> None:
+    if "uncached_input_tokens" in row and "input_tokens" in row:
+        _reject()
     if "uncached_input_tokens" in row:
         cache = record(row["cache_creation"])
         created = count(cache["ephemeral_5m_input_tokens"]) + count(
@@ -180,46 +266,93 @@ def _anthropic(out: Report, day: date, row: Record) -> None:
         inputs + count(row["cache_read_input_tokens"]),
         row["output_tokens"],
     )
+
+
+def _anthropic_json(out: Report, day: date, row: Record) -> None:
+    # JSON costs are cents. Never also read a CSV dollar total from this row.
+    _check_amounts(row, "amount")
+    if "amount" in row:
+        if _has_usage(row):
+            _reject()
+        out.charge(day, _usd(row["currency"], row["amount"]) / 100)
+    else:
+        _anthropic_usage(out, day, row)
+
+
+def _anthropic_csv(out: Report, row: Record) -> None:
+    _check_amounts(row, "cost_usd")
+    day = _daily(row["usage_date"])
+    if _has_usage(row):
+        _anthropic_usage(out, day, row)
+    elif "cost_usd" not in row:
+        _reject()
     if "cost_usd" in row:
         out.charge(day, _usd("USD", row["cost_usd"]))
 
 
 def _google(out: Report, row: Record) -> None:
+    _check_amounts(row, "cost")
     service = record(row["service"])["description"]
     if service not in ("Gemini API", "Generative Language API"):
         raise ValueError
     day = instant(row["usage_start_time"]).astimezone(PACIFIC).date()
     cost = _usd(row["currency"], row["cost"])
     for credit in items(row["credits"]):
+        _check_amounts(credit, "amount")
         cost += _usd(row["currency"], credit["amount"])
     out.charge(day, cost)
 
 
-def _buckets(out: Report, obj: Record, provider: str) -> None:
+def _anthropic_bucket(out: Report, day: date, bucket: Record, kind: str) -> None:
+    if kind == "results":
+        for row in _distinct(items(bucket[kind])):
+            _anthropic_json(out, day, row)
+        return
+    row = record(bucket[kind])
+    if ("amount" in row) != (kind == "cost"):
+        _reject()
+    _anthropic_json(out, day, row)
+
+
+def _page(obj: Record) -> list[Record]:
+    _check_amounts(obj)
+    if {"usage", "results"} & obj.keys():
+        _reject()
     if obj.get("has_more") is not False or obj.get("next_page"):
         raise ValueError
-    intervals: set[date] = set()
-    for bucket in _distinct(items(obj["data"])):
+    buckets = items(obj["data"])
+    if len({"results" in bucket for bucket in buckets}) > 1:
+        _reject()
+    return buckets
+
+
+def _buckets(out: Report, obj: Record, provider: str) -> None:
+    groups: set[tuple[date, str, str]] = set()
+    for bucket in _page(obj):
+        _check_amounts(bucket, "cost")
+        kinds = {"results", "usage", "cost"} & bucket.keys()
+        if len(kinds) != 1:
+            _reject()
+        kind = kinds.pop()
         if provider == "OpenAI":
             day = _daily(bucket["start_time"])
             end = _daily(bucket["end_time"])
-            if day in intervals:
-                _reject()
-            intervals.add(day)
-            for row in _distinct(items(bucket["results"])):
-                _openai(out, day, row)
+            group = ""
         else:
             day = _daily(bucket["starting_at"])
             end = _daily(bucket["ending_at"])
-            if len({"results", "usage", "cost"} & bucket.keys()) != 1:
-                _reject()
-            if "results" in bucket:
-                for row in _distinct(items(bucket["results"])):
-                    _anthropic(out, day, row)
-            else:
-                _anthropic(out, day, record(bucket.get("usage", bucket.get("cost"))))
+            group = _stable(bucket.get("group") or dict[str, object]())
         if end != day + timedelta(days=1):
             raise ValueError
+        key = (day, kind, group)
+        if key in groups:
+            _reject()
+        groups.add(key)
+        if provider == "OpenAI":
+            for row in _openai_rows(bucket["results"]):
+                _openai(out, day, row)
+        else:
+            _anthropic_bucket(out, day, bucket, kind)
 
 
 def _json(out: Report, text: str, provider: str) -> None:
@@ -233,8 +366,9 @@ def _json(out: Report, text: str, provider: str) -> None:
             _google(out, entry)
         return
     obj = record(decode(text))
-    if provider == "OpenAI" and "usage" in obj:
-        if "data" in obj:
+    if provider == "OpenAI" and {"usage", "costs"} & obj.keys():
+        _check_amounts(obj, "costs")
+        if {"data", "results", "has_more", "next_page"} & obj.keys():
             _reject()
         for name in ("usage", "costs"):
             days: set[date] = set()
@@ -243,7 +377,7 @@ def _json(out: Report, text: str, provider: str) -> None:
                 if day in days:
                     _reject()
                 days.add(day)
-                for row in _distinct(items(rows)):
+                for row in _openai_rows(rows):
                     _openai(out, day, row, name)
     else:
         _buckets(out, obj, provider)
@@ -284,25 +418,20 @@ def _csv(out: Report, text: str, provider: str) -> None:
         if provider == "OpenAI":
             _openai(out, _openai_day(row), row)
         elif provider == "Anthropic":
-            day = _daily(row["usage_date"])
-            if {
-                "input_tokens",
-                "output_tokens",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
-                "requests",
-            } & row.keys():
-                _anthropic(out, day, row)
-            else:
-                out.charge(day, _usd("USD", row["cost_usd"]))
+            _anthropic_csv(out, row)
         else:
+            _check_amounts(row, "Subtotal (USD)")
             services = [
                 v
                 for k, v in row.items()
                 if _column(k) in ("service", "service description")
             ]
-            if not services or any(
-                v not in ("Gemini API", "Generative Language API") for v in services
+            if (
+                _has_usage(row)
+                or not services
+                or any(
+                    v not in ("Gemini API", "Generative Language API") for v in services
+                )
             ):
                 _reject()
             out.charge(_daily(row["Date"]), _usd("USD", row["Subtotal (USD)"]))

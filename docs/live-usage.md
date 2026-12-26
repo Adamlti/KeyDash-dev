@@ -44,8 +44,11 @@ are taken as written.
 
 Save the next export at the same location and under the same name. Reopen
 Keydash or click **Refresh** to update all linked accounts. The timestamp
-shows when Keydash read the files. Your exports determine how recent the
-figures are. Keydash never downloads data or searches folders.
+shows when Keydash read the files. **Latest saved** shows the newest usage
+and billing dates in local history separately. Dates older than yesterday
+show their age. The dashboard counts missing days in the selected range,
+including days before the first report. A recorded zero counts as present.
+Keydash only scans folders you explicitly link in **Local apps**.
 
 For each account, the last file chosen for usage supplies usage, and the
 last file chosen for billing supplies charges. A combined file can supply

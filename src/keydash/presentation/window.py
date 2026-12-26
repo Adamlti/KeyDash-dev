@@ -26,6 +26,7 @@ from keydash.application.tracking import Series, Source, Tracker
 from keydash.domain import LIVE_MODELS, BillingScope, InputError
 from keydash.presentation.apps import AppControls
 from keydash.presentation.charts import Chart, Period, Point, money
+from keydash.presentation.health import summary
 from keydash.presentation.style import STYLE, label, mark
 
 # Old source clients can still exercise the simulator. It is never packaged.
@@ -201,6 +202,9 @@ class TrackerWindow(QWidget):
         self.refresh.clicked.connect(self.refresh_reports)
         controls.addWidget(self.refresh)
         layout.addLayout(controls)
+        self.freshness = label("")
+        self.freshness.setWordWrap(True)
+        layout.addWidget(self.freshness)
         self.empty = self._welcome()
         layout.addWidget(self.empty, 10)
         self.tokens = Chart("Tokens", "")
@@ -305,6 +309,7 @@ class TrackerWindow(QWidget):
         self.apps = AppControls(self, self.tracker.collector)
         self.apps.selected.connect(self.app_selected)
         self.apps.changed.connect(self.update_app)
+        self.apps.checked.connect(self.update_freshness)
         top.addWidget(self.apps.status)
         top.addWidget(label("Offline only", "badge"))
         top.addWidget(self.apps.button)
@@ -353,6 +358,7 @@ class TrackerWindow(QWidget):
         self.select()
 
     def clear(self, message: str) -> None:
+        self.freshness.hide()
         self.series = Series({}, {})
         for chart in (self.tokens, self.requests, self.spend):
             chart.reset()
@@ -374,15 +380,32 @@ class TrackerWindow(QWidget):
         dates = self.series.usage.keys() | self.series.charges.keys()
         if not dates:
             self.clear("No local activity saved for this source.")
+            self.update_freshness()
             return
         with QSignalBlocker(self.period.end):
             self.period.end.setDate(QDate(max(dates)))
         self.empty.hide()
         self.draw()
 
+    def update_freshness(self) -> None:
+        source = self.source.currentData()
+        if not source:
+            self.freshness.hide()
+            return
+        text, warning = summary(
+            source,
+            self.series,
+            self.period.dates(),
+            self.apps.details.get(source.scope),
+        )
+        self.freshness.setText(text)
+        self.freshness.setStyleSheet("color: #ffc880;" if warning else "")
+        self.freshness.show()
+
     def draw(self) -> None:
         if self.empty.isHidden():
             self._plot()
+            self.update_freshness()
 
     def _plot(self) -> None:
         days = self.period.dates()
