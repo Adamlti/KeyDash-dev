@@ -144,6 +144,8 @@ class Tracker:
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
                 return _parse(stream.read(MAX_IMPORT + 1), provider)
+        except InputError:
+            raise
         except (
             ValueError,
             csv.Error,

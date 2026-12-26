@@ -3,6 +3,7 @@
 import csv
 import json
 import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, localcontext
@@ -11,7 +12,7 @@ from typing import cast
 
 from keydash.application.accounting import PACIFIC
 from keydash.application.billing import parse_usd, to_micros
-from keydash.domain import Totals, Usage
+from keydash.domain import InputError, Totals, Usage
 
 type Record = dict[str, object]
 MAX_SCALE = 24
@@ -116,7 +117,30 @@ class Report:
         return result
 
 
-def _openai(out: Report, day: date, row: Record) -> None:
+def _reject() -> None:
+    message = "Duplicate or ambiguous report. Check rows, columns and daily intervals."
+    raise InputError(message)
+
+
+def _distinct(rows: Iterable[Record]) -> Iterator[Record]:
+    seen: set[str] = set()
+    for row in rows:
+        key = json.dumps(row, sort_keys=True, default=str)
+        if key in seen:
+            _reject()
+        seen.add(key)
+        yield row
+
+
+def _openai(out: Report, day: date, row: Record, section: str = "") -> None:
+    amounts = {"amount_value", "amount_currency"} & row.keys()
+    usage = {"num_model_requests", "input_tokens", "output_tokens"} & row.keys()
+    if sum((bool(amounts), "amount" in row, bool(usage))) != 1:
+        _reject()
+    if section and section != ("usage" if usage else "costs"):
+        _reject()
+    if "currency" in row and str(row["currency"]).upper() != "USD":
+        _reject()
     if "amount" in row:
         amount = record(row["amount"])
         out.charge(day, _usd(amount["currency"], amount["value"]))
@@ -133,6 +157,13 @@ def _openai(out: Report, day: date, row: Record) -> None:
 
 def _anthropic(out: Report, day: date, row: Record) -> None:
     if "amount" in row:
+        if {
+            "input_tokens",
+            "uncached_input_tokens",
+            "output_tokens",
+            "cost_usd",
+        } & row.keys():
+            _reject()
         out.charge(day, _usd(row["currency"], row["amount"]) / 100)
         return
     if "uncached_input_tokens" in row:
@@ -167,17 +198,23 @@ def _google(out: Report, row: Record) -> None:
 def _buckets(out: Report, obj: Record, provider: str) -> None:
     if obj.get("has_more") is not False or obj.get("next_page"):
         raise ValueError
-    for bucket in items(obj["data"]):
+    intervals: set[date] = set()
+    for bucket in _distinct(items(obj["data"])):
         if provider == "OpenAI":
             day = _daily(bucket["start_time"])
             end = _daily(bucket["end_time"])
-            for row in items(bucket["results"]):
+            if day in intervals:
+                _reject()
+            intervals.add(day)
+            for row in _distinct(items(bucket["results"])):
                 _openai(out, day, row)
         else:
             day = _daily(bucket["starting_at"])
             end = _daily(bucket["ending_at"])
+            if len({"results", "usage", "cost"} & bucket.keys()) != 1:
+                _reject()
             if "results" in bucket:
-                for row in items(bucket["results"]):
+                for row in _distinct(items(bucket["results"])):
                     _anthropic(out, day, row)
             else:
                 _anthropic(out, day, record(bucket.get("usage", bucket.get("cost"))))
@@ -187,53 +224,88 @@ def _buckets(out: Report, obj: Record, provider: str) -> None:
 
 def _json(out: Report, text: str, provider: str) -> None:
     if provider == "Gemini":
-        if text.startswith("["):
-            for row in items(decode(text)):
-                _google(out, row)
-        else:
-            for line in text.splitlines():
-                if line.strip():
-                    _google(out, record(decode(line)))
+        cloud_rows = (
+            iter(items(decode(text)))
+            if text.startswith("[")
+            else (record(decode(line)) for line in text.splitlines() if line.strip())
+        )
+        for entry in _distinct(cloud_rows):
+            _google(out, entry)
         return
     obj = record(decode(text))
     if provider == "OpenAI" and "usage" in obj:
+        if "data" in obj:
+            _reject()
         for name in ("usage", "costs"):
+            days: set[date] = set()
             for stamp, rows in record(obj[name]).items():
-                for row in items(rows):
-                    _openai(out, _daily(stamp), row)
+                day = _daily(stamp)
+                if day in days:
+                    _reject()
+                days.add(day)
+                for row in _distinct(items(rows)):
+                    _openai(out, day, row, name)
     else:
         _buckets(out, obj, provider)
 
 
-def _csv(out: Report, text: str, provider: str) -> None:
+def _openai_day(row: Record) -> date:
+    starts = {_daily(row[k]) for k in ("start_time_iso", "start_time") if k in row}
+    if len(starts) != 1:
+        _reject()
+    day = starts.pop()
+    for key in ("end_time_iso", "end_time"):
+        if key in row and _daily(row[key]) != day + timedelta(days=1):
+            _reject()
+    return day
+
+
+def _column(name: str) -> str:
+    return re.sub(r"[ _-]+", " ", name.strip().lower())
+
+
+def _csv_rows(text: str) -> Iterator[Record]:
     reader = csv.reader(StringIO(text), strict=True)
-    header = next(reader, [])
-    if not header or len(set(header)) != len(header):
-        raise ValueError
+    header = [key.strip() for key in next(reader, [])]
+    if not header or "" in header or len({_column(k) for k in header}) != len(header):
+        _reject()
     for values in reader:
-        if not values:
-            continue
-        row: Record = dict(zip(header, values, strict=True))
+        if values:
+            row: Record = dict(zip(header, (v.strip() for v in values), strict=True))
+            yield row
+
+
+def _csv(out: Report, text: str, provider: str) -> None:
+    for row in _distinct(_csv_rows(text)):
+        if any(
+            _column(k) == "currency" and str(v).upper() != "USD" for k, v in row.items()
+        ):
+            _reject()
         if provider == "OpenAI":
-            day = _daily(row.get("start_time_iso") or row.get("start_time"))
-            end = row.get("end_time_iso") or row.get("end_time")
-            if end is not None and _daily(end) != day + timedelta(days=1):
-                raise ValueError
-            _openai(out, day, row)
+            _openai(out, _openai_day(row), row)
         elif provider == "Anthropic":
             day = _daily(row["usage_date"])
-            if "input_tokens" in row:
+            if {
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "requests",
+            } & row.keys():
                 _anthropic(out, day, row)
             else:
                 out.charge(day, _usd("USD", row["cost_usd"]))
         else:
-            if "Service" in row and row["Service"] not in (
-                "Gemini API",
-                "Generative Language API",
+            services = [
+                v
+                for k, v in row.items()
+                if _column(k) in ("service", "service description")
+            ]
+            if not services or any(
+                v not in ("Gemini API", "Generative Language API") for v in services
             ):
-                raise ValueError
-            day = _daily(row["Date"])
-            out.charge(day, _usd("USD", row["Subtotal (USD)"]))
+                _reject()
+            out.charge(_daily(row["Date"]), _usd("USD", row["Subtotal (USD)"]))
 
 
 def provider_report(text: str, provider: str) -> Report:
