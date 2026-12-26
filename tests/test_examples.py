@@ -26,6 +26,7 @@ def test_documented_export(tmp_path, qtbot, provider, name, expected):
     window = TrackerWindow(tracker(db))
     qtbot.addWidget(window)
     window.refresh.click()
+    assert "Imported report" in window.source.currentText()
     assert (
         window.tokens.amount.text(),
         window.requests.amount.text(),

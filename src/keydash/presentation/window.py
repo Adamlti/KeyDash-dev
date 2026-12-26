@@ -309,6 +309,7 @@ class TrackerWindow(QWidget):
         top.addWidget(label("Offline only", "badge"))
         top.addWidget(self.apps.button)
         self.import_button = QPushButton("Import CSV")
+        self.import_button.setToolTip("Import a CSV, JSON or NDJSON report")
         self.import_button.clicked.connect(self.open_import)
         top.addWidget(self.import_button)
         return top
@@ -338,9 +339,10 @@ class TrackerWindow(QWidget):
             except Exception:
                 self.clear("Cannot read saved reports. Check local storage.")
                 return
+            tags = {API: "Saved billing", CSV: "Imported report"}
             for source in saved:
                 scope = source.scope
-                tag = "Saved billing" if scope.source == API else scope.source
+                tag = tags.get(scope.source, scope.source)
                 self.source.addItem(
                     f"{scope.provider}   /   {scope.account}   ·   {tag}",
                     source,

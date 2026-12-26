@@ -307,7 +307,8 @@ class Ledger:
                 """INSERT INTO app_events VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(folder, identity) DO UPDATE SET
                     day=excluded.day, inputs=excluded.inputs, outputs=excluded.outputs
-                WHERE inputs!=excluded.inputs OR outputs!=excluded.outputs""",
+                WHERE day!=excluded.day OR inputs!=excluded.inputs
+                    OR outputs!=excluded.outputs""",
                 [
                     (
                         active[0],

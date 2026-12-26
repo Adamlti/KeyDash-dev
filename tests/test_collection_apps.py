@@ -137,6 +137,25 @@ def test_bad_tail_retries_other_apps_stay_separate(tmp_path):
     assert app.read(source).usage == {DAY: Totals(2, Usage(20, 4), None)}
 
 
+def test_corrected_day_moves_existing_event_without_changing_totals(tmp_path):
+    app = tracker(tmp_path / "db")
+    source = Source(app.collector.link(tmp_path, "App log", "OpenAI", "Dev"))
+    row = {
+        "provider": "OpenAI",
+        "request_id": "first",
+        "timestamp": STAMP,
+        "input_tokens": 9,
+        "output_tokens": 12,
+    }
+    path = tmp_path / "daily.usage.jsonl"
+    _write(path, row)
+    assert not app.collector.scan().failed
+    assert app.read(source).usage == {DAY: Totals(1, Usage(9, 12), None)}
+    _write(path, row, {**row, "timestamp": "2026-03-10T01:00:00Z"})
+    assert not app.collector.scan().failed
+    assert app.read(source).usage == {date(2026, 3, 10): Totals(1, Usage(9, 12), None)}
+
+
 def test_no_remote_or_unlinked_scan(tmp_path, monkeypatch, sample):
     app = tracker(tmp_path / "db")
 
