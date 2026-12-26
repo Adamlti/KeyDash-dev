@@ -2,31 +2,19 @@
 
 [![Windows verification](https://github.com/Adamlti/KeyDash-dev/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/Adamlti/KeyDash-dev/actions/workflows/windows.yml)
 
-**Keydash is an offline Windows dashboard for developers tracking API usage and spending across OpenAI, Anthropic and Gemini.** See how many requests a test run generated, how input and output tokens changed after a code change, and what your provider reported in USD.
+**Track API usage and spending offline on Windows.** Keydash charts daily requests, input and output tokens, and reported USD charges for OpenAI, Anthropic and Gemini.
 
-Keydash reads local CSV reports and keeps a history in SQLite. It never asks for an API key, sends prompts, downloads billing data or intercepts traffic from your applications.
+Link a local CSV once. Keydash reads it at startup and whenever you click **Refresh**. It never asks for API keys, sends prompts, contacts providers or monitors other apps. To see new activity, save an updated export in the same place.
 
-[Run locally](#run-locally) · [Try the sample](#try-the-sample) · [Prepare a report](#prepare-a-report) · [Build for Windows](#build-for-windows)
+[Quick start](#quick-start) · [Sample CSV](docs/example-usage.csv) · [Blank template](docs/usage-template.csv) · [Troubleshooting](#troubleshooting) · [Build for Windows](#build-for-windows)
 
-## What you can track
+![Sample for March 1–4. Three reported days total 24,000 tokens, 30 requests and $1.15 after a five-cent credit. March 3 has no report.](docs/sample-chart.svg)
 
-| Dashboard view | What it shows | A question it helps answer |
-| --- | --- | --- |
-| Tokens | Daily input and output tokens in a stacked chart | Did a larger context window increase input usage? |
-| Requests | Daily call counts for the selected source | Did a retry loop multiply calls during testing? |
-| Reported USD | Charges and credits supplied by your report | Did spending rise on the same day as request volume? |
+## Quick start
 
-Select a source, choose **7, 14 or 30 days**, and set the end date. The first view ends on the latest saved day. Hover over a bar for its daily values.
+**Already have `Keydash.exe`?** Open it and [try the sample](#try-the-sample).
 
-### Tracking individual API keys
-
-The detail you can see depends on your export. For a per-key view, prepare a separate daily report for each key and give it a safe label such as `search-dev` or `search-staging`. Never put the secret itself in a label, filename or CSV.
-
-If you only have organization-wide costs, keep them under a separate label such as `team-billing`. Keydash cannot divide a shared bill among individual keys. It also keeps older per-key estimates separate from imported charges.
-
-## Run locally
-
-Use **Windows x64**, **Python 3.13** and **Git**. In PowerShell, check that `python --version` reports 3.13, then run the following commands.
+**Running from source?** Use Windows x64, Python 3.13 and Git. Open PowerShell and run the following commands. Cloning and installing packages require internet access. The dashboard runs offline.
 
 ```powershell
 git clone https://github.com/Adamlti/KeyDash-dev.git
@@ -38,54 +26,66 @@ $env:PYTHONPATH = "$PWD\src"
 python -m keydash.main
 ```
 
-Cloning and installing packages require internet access. Once installed, the dashboard runs offline. If you already have a packaged build, open `Keydash.exe` directly.
+### Try the sample
 
-## Try the sample
+1. Save [example-usage.csv](docs/example-usage.csv) locally or use the copy in the repository’s `docs` folder.
+2. Click **Import CSV**, select **OpenAI** and enter `Example dev` as the account label.
+3. Click **Choose CSV and import** and select the sample. Expect **24,000 tokens**, **30 requests** and **$1.15** in net charges.
 
-1. Open **Import CSV**, choose **OpenAI** and enter `Example dev` as the account label.
-2. Click **Choose CSV and import** and select [docs/example-usage.csv](docs/example-usage.csv) from your local checkout.
-3. Check the three charts. The fictional report contains **30 requests**, **24,000 tokens** and **$1.15** in net charges across three reported days.
+The dashboard opens on the latest saved day, March 4 in this example. Choose **7, 14 or 30 days** and hover over a bar for details. The default view shows **3 of 14 days** because the sample contains three daily rows.
 
-The sample skips March 3 and records a credit on March 4. The missing day appears in gray. March 4 has a known request count of zero and a gold credit bar. The coverage label tells you how many days contributed to each subtotal.
+- **March 3 is missing.** Gray marks a day with no report. It contributes nothing to the subtotal.
+- **March 4 has zero requests.** The report explicitly records zero usage and a **$0.05 credit**, shown in gold.
 
-## Prepare a report
+## Prepare your own report
 
-Convert a provider export or your application's usage logs to a **UTF-8 CSV** with one row per calendar day. Use the [blank template](docs/usage-template.csv) or one of these exact headers.
+Convert your provider export or application logs into a UTF-8 CSV with **one row per calendar day**. Start from the [blank template](docs/usage-template.csv) or use the exact header that matches your data.
 
-| Contents | Header |
+| Data available | CSV header | Example row |
+| --- | --- | --- |
+| Usage and charges | `date,requests,input_tokens,output_tokens,usd` | `2026-03-01,12,8000,1200,0.45` |
+| Usage only | `date,requests,input_tokens,output_tokens` | `2026-03-01,12,8000,1200` |
+| Charges only | `date,usd` | `2026-03-01,0.45` |
+
+Use `YYYY-MM-DD` dates, nonnegative whole counts and plain USD decimals. Enter credits as negative amounts. If costs are unavailable, use the usage-only header. Entering `0` means the charge was known to be zero.
+
+### Choose a label that matches the report
+
+- **Separate usage and billing files for the same account** — Import both under the same provider and label. Use matching day boundaries. Keydash reads dates as written.
+- **Per-key usage** — Prepare a separate report for each key and use a label such as `search-dev`. Keep credentials out of labels, paths and reports.
+- **Shared costs** — Use a separate label such as `team-billing`. Keydash cannot allocate an organization-wide bill to individual keys. Older per-key estimates stay separate from reported charges.
+
+## Keep reports current
+
+Save each updated export under the same name in the same local folder. Reopen Keydash or click **Refresh** to reread all linked accounts. The refresh time shows when Keydash read the files. The latest date in each report tells you how recent the figures are.
+
+| Action | Result |
 | --- | --- |
-| Usage and charges | `date,requests,input_tokens,output_tokens,usd` |
-| Usage only | `date,requests,input_tokens,output_tokens` |
-| Charges only | `date,usd` |
+| Refresh the same file twice | Matching daily figures are replaced without double counting. |
+| Correct a single day’s charges | Usage and all other dates stay intact. Omitting a date does not delete its history. |
+| Link a new billing file after a combined report | The new file supplies charges. The original file still supplies usage. |
+| Select **Import CSV** → choose the account → **Unlink reports and keep history** | Automatic imports stop for that account. Its saved figures and original files remain. |
 
-- Use `YYYY-MM-DD` dates and nonnegative whole numbers for counts. Aggregate multiple requests on the same day before importing.
-- Express USD as a plain decimal such as `0.45`. Use negative values for credits. If you have no billing data, choose the usage-only format so the cost stays unknown.
-- Use the same day boundaries for separate usage and billing files. Keydash takes CSV dates as written.
-- Each file can contain up to 1,000,000 characters. A duplicate date or malformed row rejects the entire file and preserves the previous figures.
+## Troubleshooting
 
-## Keep reports up to date
-
-**Link each report once.** Save the next export under the same filename in the same local folder. Keydash rereads linked files at startup and whenever you click **Refresh**. The refresh time tells you when the files were read. Check the latest report date to see how current the figures are.
-
-| When you… | Keydash… |
+| Symptom | What to do |
 | --- | --- |
-| Import the same report again | Replaces matching daily figures without double counting. |
-| Import a billing correction | Updates the supplied charges and retains usage counts and other dates. |
-| Link separate usage and billing files | Uses the latest file linked for each type of data under that provider and label. |
-| Move a file or supply an invalid export | Keeps the last valid figures, identifies the failed file on hover and continues with other files. |
-| Choose **Unlink reports and keep history** in the import dialog | Stops reading that account's files and keeps the saved totals. |
+| Refresh shows a warning | Hover over the warning to identify the file. Restore it and click **Refresh**, or use **Import CSV** if its path or columns changed. Other files still refresh. |
+| Import rejects a report | Check the header, column order and dates. Combine duplicate dates and keep the file within 1,000,000 characters. An invalid row rejects the whole file and preserves your saved figures. |
+| The file is on a share or cloud drive | Copy it to a local folder outside the repository. Keydash rejects network shares, linked directories and online-only files. |
+| Older figures appear but never update | Earlier versions saved figures without file locations. Use **Import CSV** once for each report to link it. |
 
-If a file moves or its columns change, use **Import CSV** to link it again. See the [report guide](docs/live-usage.md) for more examples and upgrade instructions.
+See the [report guide](docs/live-usage.md) for more examples and upgrade instructions.
 
-## Local data and privacy
+## Privacy and backups
 
-Keydash stores daily figures, account labels and linked file paths in `%LOCALAPPDATA%\Keydash\demo.db`. The existing database name preserves history from earlier versions. Close the app before copying the database for backup.
+Keydash stores daily figures, account labels and linked file paths in `%LOCALAPPDATA%\Keydash\demo.db`. The database name preserves compatibility with earlier versions. Close Keydash before copying the database for backup. Back up your original CSVs separately.
 
-Keep personal reports outside the repository. Keep files on a local drive. Keydash rejects network shares, linked directories and online-only files. When reporting a bug, reproduce it with the sample data and omit credentials, private paths and billing exports.
+Keep personal reports outside the repository. For bug reports, reproduce the problem with the sample and omit credentials, private paths and billing exports.
 
 ## Build for Windows
 
-From the repository root, use the same PowerShell session and virtual environment as above. Close any running copy of the executable before rebuilding.
+Close any running copy of the executable. From the repository root, use the same PowerShell session and virtual environment as in [Quick start](#quick-start).
 
 ```powershell
 python scripts/check.py
@@ -97,6 +97,6 @@ The build produces `dist\Keydash.exe`. The archive check rejects provider client
 
 ## Contributing
 
-Start with the [tracker](src/keydash/application/tracking.py) for import and refresh behavior, the [SQLite ledger](src/keydash/infrastructure/ledger.py) for persistence, or the [desktop window](src/keydash/presentation/window.py) and [charts](src/keydash/presentation/charts.py) for the interface.
+Start with [imports and refresh](src/keydash/application/tracking.py), [SQLite storage](src/keydash/infrastructure/ledger.py), [the desktop window](src/keydash/presentation/window.py) or [charts](src/keydash/presentation/charts.py).
 
-Add a regression test under [tests](tests/) and run `python scripts/check.py` before submitting a change. It runs lint, type checks, import rules, isolated tests and a repository audit. Tests use synthetic data and block real network and credential access. The [Windows workflow](.github/workflows/windows.yml) also scans Git history for secrets, audits dependencies and checks the packaged executable.
+Add a regression test under [tests](tests/) and run `python scripts/check.py` before submitting a change. It checks lint, types, import rules, isolated tests and repository contents. Tests use synthetic data and block network and credential access. The [Windows workflow](.github/workflows/windows.yml) also scans history for secrets, audits dependencies and verifies the packaged executable.

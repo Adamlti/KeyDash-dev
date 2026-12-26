@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="304" viewBox="0 0 960 304" role="img" aria-labelledby="title desc">
+  <title id="title">Keydash sample report, March 1–4, 2026</title>
+  <desc id="desc">Three daily rows total 24,000 tokens, 30 requests and $1.15. March 3 is missing. March 4 has zero usage and a five-cent credit.</desc>
+  <rect width="960" height="304" rx="18" fill="#101722"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f1f5f9">
+    <g font-size="16" font-weight="600">
+      <text x="30" y="35">Sample report</text>
+      <text x="930" y="35" fill="#b7c6da" text-anchor="end">March 1–4, 2026</text>
+    </g>
+    <path d="M30 53H930 M322 71V242 M638 71V242 M30 258H930" fill="none" stroke="#344256"/>
+    <g font-size="16" fill="#b7c6da">
+      <text x="30" y="86">Tokens</text>
+      <text x="346" y="86">Requests</text>
+      <text x="662" y="86">Reported USD</text>
+    </g>
+    <g font-size="32" font-weight="700">
+      <text x="30" y="124">24,000</text>
+      <text x="346" y="124">30</text>
+      <text x="662" y="124">$1.15</text>
+    </g>
+    <g font-size="15" fill="#b7c6da" text-anchor="middle">
+      <g transform="translate(0 0)">
+        <path d="M30 212H298" stroke="#526077"/>
+        <rect x="179" y="207" width="37" height="5" rx="2" fill="#8998af"/>
+        <path fill="#73e7c4" d="M45 212v-40h37v40z M112 212v-63h37v63z"/>
+        <path fill="#819fff" d="M45 172v-6h37v6z M112 149v-11h37v11z"/>
+        <text x="264" y="201">0</text>
+        <text x="63" y="238">Mar 1</text>
+        <text x="130" y="238">Mar 2</text>
+        <text x="197" y="238">Mar 3</text>
+        <text x="264" y="238">Mar 4</text>
+      </g>
+      <g transform="translate(316 0)">
+        <path d="M30 212H298" stroke="#526077"/>
+        <rect x="179" y="207" width="37" height="5" rx="2" fill="#8998af"/>
+        <path fill="#73e7c4" d="M45 212v-48h37v48z M112 212v-72h37v72z"/>
+        <text x="264" y="201">0</text>
+        <text x="63" y="238">Mar 1</text>
+        <text x="130" y="238">Mar 2</text>
+        <text x="197" y="238">Mar 3</text>
+        <text x="264" y="238">Mar 4</text>
+      </g>
+      <g transform="translate(632 0)">
+        <path d="M30 212H298" stroke="#526077"/>
+        <rect x="179" y="207" width="37" height="5" rx="2" fill="#8998af"/>
+        <path fill="#73e7c4" d="M45 212v-45h37v45z M112 212v-75h37v75z"/>
+        <rect x="246" y="212" width="37" height="5" rx="1" fill="#ffc880"/>
+        <text x="264" y="201" fill="#ffc880">−$0.05</text>
+        <text x="63" y="238">Mar 1</text>
+        <text x="130" y="238">Mar 2</text>
+        <text x="197" y="238">Mar 3</text>
+        <text x="264" y="238">Mar 4</text>
+      </g>
+    </g>
+    <g font-size="15" fill="#d4dfed">
+      <circle cx="36" cy="281" r="6" fill="#73e7c4"/>
+      <text x="51" y="286">Input tokens</text>
+      <circle cx="180" cy="281" r="6" fill="#819fff"/>
+      <text x="195" y="286">Output tokens</text>
+      <circle cx="347" cy="281" r="6" fill="#8998af"/>
+      <text x="362" y="286">No report</text>
+      <circle cx="476" cy="281" r="6" fill="#ffc880"/>
+      <text x="491" y="286">Credit</text>
+      <text x="930" y="286" text-anchor="end">3 reported days</text>
+    </g>
+  </g>
+</svg>
