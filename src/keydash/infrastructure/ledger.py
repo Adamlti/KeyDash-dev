@@ -55,6 +55,12 @@ class Ledger:
         self.path = path
         with self._connect() as db:
             db.executescript(_SCHEMA)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(daily_usage)")}
+            if "requests_known" not in columns:
+                db.execute(
+                    "ALTER TABLE daily_usage ADD COLUMN requests_known "
+                    "INTEGER NOT NULL DEFAULT 1",
+                )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -140,13 +146,19 @@ class Ledger:
     def imported_usage(self, scope: BillingScope) -> dict[date, Totals]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT day, requests, inputs, outputs FROM daily_usage "
+                "SELECT day, requests, inputs, outputs, requests_known "
+                "FROM daily_usage "
                 "WHERE provider=? AND account=?",
                 (scope.provider, scope.account),
             )
             return {
-                date.fromisoformat(day): Totals(count, Usage(inputs, outputs), None)
-                for day, count, inputs, outputs in rows
+                date.fromisoformat(day): Totals(
+                    count,
+                    Usage(inputs, outputs),
+                    None,
+                    bool(known),
+                )
+                for day, count, inputs, outputs, known in rows
             }
 
     def report_links(self) -> list[ReportLink]:
@@ -216,10 +228,11 @@ class Ledger:
             db.execute("BEGIN IMMEDIATE")
             self._link(db, link, automatic=automatic)
             db.executemany(
-                """INSERT INTO daily_usage VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO daily_usage VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider, account, day) DO UPDATE SET
                     requests=excluded.requests,
-                    inputs=excluded.inputs, outputs=excluded.outputs""",
+                    inputs=excluded.inputs, outputs=excluded.outputs,
+                    requests_known=excluded.requests_known""",
                 [
                     (
                         scope.provider,
@@ -228,6 +241,7 @@ class Ledger:
                         row.requests,
                         row.usage.inputs,
                         row.usage.outputs,
+                        row.requests_known,
                     )
                     for day, row in counts.items()
                     if row.usage is not None

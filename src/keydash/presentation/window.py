@@ -45,7 +45,7 @@ class ImportDialog(QDialog):
         layout.setSpacing(12)
         layout.addWidget(label("Import daily report", "title"))
         layout.addWidget(
-            label("Choose a local CSV with one row per date (YYYY-MM-DD)."),
+            label("Choose a local daily CSV or a supported provider report."),
         )
         self.provider = QComboBox()
         self.provider.addItems(list(LIVE_MODELS))
@@ -85,7 +85,7 @@ class ImportDialog(QDialog):
         self.error = label("", "error")
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
-        self.choose = QPushButton("Choose CSV and import")
+        self.choose = QPushButton("Choose report and import")
         layout.addWidget(self.choose)
         self.provider.currentTextChanged.connect(self.accounts)
         self.choose.clicked.connect(self.load)
@@ -138,7 +138,7 @@ class ImportDialog(QDialog):
             self,
             "Select a local report",
             "",
-            "CSV files (*.csv)",
+            "Local reports (*.csv *.json *.jsonl *.ndjson)",
         )
         if not path:
             return
@@ -366,7 +366,10 @@ class TrackerWindow(QWidget):
         rows = self.series.usage
         charges = self.series.charges
         local = self.source.currentData().identity is not None
-        requests = [(rows[d].requests, 0) if d in rows else None for d in days]
+        requests = [
+            (rows[d].requests, 0) if d in rows and rows[d].requests_known else None
+            for d in days
+        ]
         usage = [rows[d].usage if d in rows else None for d in days]
         tokens = [(u.inputs, u.outputs) if u else None for u in usage]
         costs = [(charges[d], 0) if d in charges else None for d in days]

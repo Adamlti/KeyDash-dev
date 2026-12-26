@@ -17,6 +17,7 @@ from keydash.application.billing import (
     parse_usd,
     to_micros,
 )
+from keydash.application.exports import provider_report
 from keydash.domain import (
     LIVE_MODELS,
     BillingScope,
@@ -61,15 +62,16 @@ def _count(text: str) -> int:
     return int(text)
 
 
-def _parse(text: str) -> Series:
+def _parse(text: str, provider: str) -> Series:
     if len(text) > MAX_IMPORT:
         raise ValueError
     rows = csv.reader(StringIO(text.lstrip("\ufeff")), strict=True)
-    header = next(rows, None)
+    header = None if text.lstrip().startswith(("{", "[")) else next(rows, None)
     if header == ["date", "usd"]:
         return Series({}, {d: to_micros(v) for d, v in parse_costs(text).items()})
     if header not in (USAGE_HEADER, COMBINED):
-        raise ValueError
+        report = provider_report(text, provider)
+        return Series(report.usage, report.amounts())
     usage: dict[date, Totals] = {}
     costs: dict[date, int] = {}
     for row in rows:
@@ -123,7 +125,7 @@ class Tracker:
         return Series(usage, costs)
 
     @staticmethod
-    def _load(path: Path) -> Series:
+    def _load(path: Path, provider: str) -> Series:
         if contains_credential(str(path)):
             message = "Choose a local file with no credentials in its path."
             raise InputError(message)
@@ -136,9 +138,19 @@ class Tracker:
             raise InputError(message)
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
-                return _parse(stream.read(MAX_IMPORT + 1))
-        except (ValueError, csv.Error, OSError):
-            message = "Check the CSV format, dates and values. Nothing was imported."
+                return _parse(stream.read(MAX_IMPORT + 1), provider)
+        except (
+            ValueError,
+            csv.Error,
+            OSError,
+            TypeError,
+            KeyError,
+            ArithmeticError,
+            RecursionError,
+        ):
+            message = (
+                "Check the provider, format, dates and values. Nothing was imported."
+            )
             raise InputError(message) from None
 
     def _save(self, link: ReportLink, parsed: Series, *, automatic: bool) -> None:
@@ -158,7 +170,7 @@ class Tracker:
         scope = BillingScope(provider, account.strip(), CSV)
         BillingService.validate(scope, CSV)
         path = path.absolute()
-        parsed = self._load(path)
+        parsed = self._load(path, provider)
         link = ReportLink(scope, str(path), bool(parsed.usage), bool(parsed.charges))
         self._save(link, parsed, automatic=False)
         return Source(scope)
@@ -180,7 +192,7 @@ class Tracker:
                 if not path.is_absolute():
                     failed.append(link)
                     continue
-                self._save(link, self._load(path), automatic=True)
+                self._save(link, self._load(path, link.scope.provider), automatic=True)
             except Exception:
                 # Each file has its own transaction. Keep refreshing other accounts.
                 failed.append(link)

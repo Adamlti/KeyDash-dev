@@ -150,6 +150,7 @@ class Totals:
     requests: int
     usage: Usage | None
     cost: int | None
+    requests_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)
