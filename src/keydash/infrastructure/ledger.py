@@ -7,12 +7,14 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from keydash.domain import (
+    AppFolder,
     BillingScope,
     DailyCharge,
     InputError,
     KeyId,
     KeyRef,
     LedgerEntry,
+    Observation,
     ReportLink,
     RequestId,
     Totals,
@@ -39,6 +41,16 @@ CREATE TABLE IF NOT EXISTS daily_usage (
     provider TEXT NOT NULL, account TEXT NOT NULL, day TEXT NOT NULL,
     requests INTEGER NOT NULL, inputs INTEGER NOT NULL, outputs INTEGER NOT NULL,
     PRIMARY KEY(provider, account, day)
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_folders (
+    id INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL,
+    app TEXT NOT NULL, path TEXT COLLATE NOCASE UNIQUE,
+    UNIQUE(provider, account, app)
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_events (
+    folder INTEGER NOT NULL REFERENCES app_folders(id), identity TEXT NOT NULL,
+    day TEXT NOT NULL, inputs INTEGER NOT NULL, outputs INTEGER NOT NULL,
+    PRIMARY KEY(folder, identity)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS requests (
     id TEXT NOT NULL, key_id TEXT NOT NULL REFERENCES keys(id),
@@ -248,6 +260,78 @@ class Ledger:
                 ],
             )
             self._write_costs(db, scope, costs)
+
+    def folders(self) -> list[AppFolder]:
+        with self._connect() as db:
+            return [
+                AppFolder(BillingScope(provider, account, app), path)
+                for provider, account, app, path in db.execute(
+                    "SELECT provider, account, app, path FROM app_folders ORDER BY id",
+                )
+            ]
+
+    def set_folder(self, folder: AppFolder) -> None:
+        scope = folder.scope
+        owner = (scope.provider, scope.account, scope.source)
+        with self._connect() as db:
+            if folder.path is None:
+                db.execute(
+                    "UPDATE app_folders SET path=NULL "
+                    "WHERE provider=? AND account=? AND app=?",
+                    owner,
+                )
+                return
+            try:
+                db.execute(
+                    """INSERT INTO app_folders(provider, account, app, path)
+                    VALUES (?, ?, ?, ?) ON CONFLICT(provider, account, app)
+                    DO UPDATE SET path=excluded.path""",
+                    (*owner, folder.path),
+                )
+            except sqlite3.IntegrityError:
+                message = "This folder is already linked to a different source."
+                raise InputError(message) from None
+
+    def collect(self, folder: AppFolder, rows: list[Observation]) -> None:
+        scope = folder.scope
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute(
+                "SELECT id FROM app_folders WHERE provider=? AND account=? "
+                "AND app=? AND path=?",
+                (scope.provider, scope.account, scope.source, folder.path),
+            ).fetchone()
+            if not active:
+                return
+            db.executemany(
+                """INSERT INTO app_events VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(folder, identity) DO UPDATE SET
+                    day=excluded.day, inputs=excluded.inputs, outputs=excluded.outputs
+                WHERE inputs!=excluded.inputs OR outputs!=excluded.outputs""",
+                [
+                    (
+                        active[0],
+                        entry.identity,
+                        entry.day.isoformat(),
+                        entry.usage.inputs,
+                        entry.usage.outputs,
+                    )
+                    for entry in rows
+                ],
+            )
+
+    def collected(self, scope: BillingScope) -> dict[date, Totals]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT day, COUNT(*), SUM(inputs), SUM(outputs)
+                FROM app_events JOIN app_folders ON folder=app_folders.id
+                WHERE provider=? AND account=? AND app=? GROUP BY day""",
+                (scope.provider, scope.account, scope.source),
+            )
+            return {
+                date.fromisoformat(day): Totals(n, Usage(inputs, outputs), None)
+                for day, n, inputs, outputs in rows
+            }
 
     def register(self, key: KeyRef) -> None:
         with self._connect() as db:

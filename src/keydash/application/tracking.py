@@ -17,6 +17,7 @@ from keydash.application.billing import (
     parse_usd,
     to_micros,
 )
+from keydash.application.collection import APPS, Collector
 from keydash.application.exports import provider_report
 from keydash.domain import (
     LIVE_MODELS,
@@ -94,6 +95,7 @@ def _parse(text: str, provider: str) -> Series:
 class Tracker:
     def __init__(self, history: TrackingHistory) -> None:
         self._history = history
+        self.collector = Collector(history)
 
     def sources(self) -> list[Source]:
         sources = []
@@ -108,10 +110,13 @@ class Tracker:
         for key in saved:
             scope = BillingScope(key.provider, f"{key.name}  {key.mask}", LOCAL)
             sources.append(Source(scope, key.id))
+        sources.extend(Source(folder.scope) for folder in self._history.folders())
         return sources
 
     def read(self, source: Source) -> Series:
         scope = source.scope
+        if scope.source in APPS:
+            return Series(self._history.collected(scope), {})
         if source.identity is not None:
             zone = PACIFIC if scope.provider == "Gemini" else UTC
             rows = [r for r in self._history.entries() if r.key.id == source.identity]

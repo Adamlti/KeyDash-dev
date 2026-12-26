@@ -213,7 +213,24 @@ class ReportLink:
     billing: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AppFolder:
+    scope: BillingScope
+    path: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    identity: str
+    day: date
+    usage: Usage
+
+
 class TrackingHistory(History, BillingHistory, Protocol):
+    def folders(self) -> list[AppFolder]: ...
+    def set_folder(self, folder: AppFolder) -> None: ...
+    def collect(self, folder: AppFolder, rows: list[Observation]) -> None: ...
+    def collected(self, scope: BillingScope) -> dict[date, Totals]: ...
     def report_links(self) -> list[ReportLink]: ...
     def unlink(self, scope: BillingScope) -> None: ...
     def usage_accounts(self, provider: str) -> list[str]: ...

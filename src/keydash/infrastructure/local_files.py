@@ -11,7 +11,7 @@ if sys.platform == "win32":
 _LOCAL_DRIVES = {2, 3, 5, 6}
 
 
-def is_local_file(path: Path) -> bool:
+def _local(path: Path) -> bool:
     absolute = path.absolute()
     if absolute.as_posix().startswith("//"):
         return False
@@ -24,4 +24,12 @@ def is_local_file(path: Path) -> bool:
                 stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE
             ):
                 return False
-    return absolute.is_file() and not absolute.is_symlink()
+    return not any(p.is_symlink() for p in (*absolute.parents, absolute))
+
+
+def is_local_file(path: Path) -> bool:
+    return _local(path) and path.is_file()
+
+
+def is_local_folder(path: Path) -> bool:
+    return _local(path) and path.is_dir()
