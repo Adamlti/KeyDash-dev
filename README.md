@@ -49,6 +49,12 @@ The dashboard opens on the latest saved day, March 4 in this example. Choose **7
 
 App logs and provider bills stay in separate views. The app counts observed usage events. Only provider reports supply reported charges. See [how to connect real sessions](docs/collection.md).
 
+### Choose between conflicting copies
+
+When two logs disagree about the same event, select the affected app in the dashboard and click **Resolve conflicts**. Compare the event time, usage day and token counts. Select the correct row and click **Use selected copy**. Keydash counts it once and leaves the original files untouched.
+
+You can change a saved selection with **Review choices**. If another event still needs a decision, use **Resolve conflicts** and select the event marked **Choice saved**. [How saved choices work](docs/collection.md#resolve-warnings)
+
 ## Prepare your own report
 
 Convert your provider export or application logs into a UTF-8 CSV with **one row per calendar day**. Start from the [blank template](docs/usage-template.csv) or use the exact header that matches your data.
@@ -82,7 +88,7 @@ Save each updated export under the same name in the same local folder. Reopen Ke
 
 | Symptom | What to do |
 | --- | --- |
-| Conflicting app records | Move outdated copies outside the linked folder and refresh. Keydash keeps any last accepted value while files disagree. [How conflicts and gaps work](docs/collection.md#resolve-warnings) |
+| Conflicting app records | Click **Resolve conflicts** to compare copies. Cancel to keep any previously accepted value until you decide. |
 | Old or missing usage | Check when the app last recorded usage. Verify the linked folder and supported format. An idle app can also trigger the 24-hour warning. |
 | Refresh shows a warning | Hover over the warning to identify the file. Restore it and click **Refresh**, or use **Import CSV** if its path or columns changed. Other files still refresh. |
 | Import rejects a report | Check the header, column order and dates. Remove repeated rows or buckets, verify the service on Google Cloud exports and keep the file within 1,000,000 characters. An invalid row rejects the whole file and preserves your saved figures. |

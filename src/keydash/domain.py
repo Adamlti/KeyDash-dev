@@ -1,7 +1,7 @@
 """Values shared between the desktop, services and their ports."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -217,6 +217,7 @@ class ReportLink:
 class AppFolder:
     scope: BillingScope
     path: str | None
+    revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,11 +228,32 @@ class Observation:
     at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class Conflict:
+    folder: AppFolder = field(repr=False)
+    identity: str
+    version: str
+    options: tuple[Observation, ...]
+    selected: Observation | None = None
+
+
 class TrackingHistory(History, BillingHistory, Protocol):
     def folders(self) -> list[AppFolder]: ...
     def set_folder(self, folder: AppFolder) -> None: ...
-    def collect(self, folder: AppFolder, rows: list[Observation]) -> None: ...
     def collected(self, scope: BillingScope) -> dict[date, Totals]: ...
+    def collect(
+        self,
+        folder: AppFolder,
+        rows: list[Observation],
+        versions: dict[str, str],
+    ) -> dict[str, str]: ...
+    def save_choice(
+        self,
+        conflict: Conflict,
+        choice: Observation,
+        selection: str,
+        expected: str | None,
+    ) -> None: ...
     def report_links(self) -> list[ReportLink]: ...
     def unlink(self, scope: BillingScope) -> None: ...
     def usage_accounts(self, provider: str) -> list[str]: ...

@@ -9,6 +9,7 @@ from pathlib import Path
 from keydash.domain import (
     AppFolder,
     BillingScope,
+    Conflict,
     DailyCharge,
     InputError,
     KeyId,
@@ -45,11 +46,17 @@ CREATE TABLE IF NOT EXISTS daily_usage (
 CREATE TABLE IF NOT EXISTS app_folders (
     id INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL,
     app TEXT NOT NULL, path TEXT COLLATE NOCASE UNIQUE,
+    link_revision INTEGER NOT NULL DEFAULT 0,
     UNIQUE(provider, account, app)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS app_events (
     folder INTEGER NOT NULL REFERENCES app_folders(id), identity TEXT NOT NULL,
     day TEXT NOT NULL, inputs INTEGER NOT NULL, outputs INTEGER NOT NULL,
+    PRIMARY KEY(folder, identity)
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_choices (
+    folder INTEGER NOT NULL REFERENCES app_folders(id), identity TEXT NOT NULL,
+    version TEXT NOT NULL, selection TEXT NOT NULL,
     PRIMARY KEY(folder, identity)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS requests (
@@ -72,6 +79,12 @@ class Ledger:
                 db.execute(
                     "ALTER TABLE daily_usage ADD COLUMN requests_known "
                     "INTEGER NOT NULL DEFAULT 1",
+                )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(app_folders)")}
+            if "link_revision" not in columns:
+                db.execute(
+                    "ALTER TABLE app_folders ADD COLUMN link_revision "
+                    "INTEGER NOT NULL DEFAULT 0",
                 )
 
     @contextmanager
@@ -264,9 +277,10 @@ class Ledger:
     def folders(self) -> list[AppFolder]:
         with self._connect() as db:
             return [
-                AppFolder(BillingScope(provider, account, app), path)
-                for provider, account, app, path in db.execute(
-                    "SELECT provider, account, app, path FROM app_folders ORDER BY id",
+                AppFolder(BillingScope(provider, account, app), path, revision)
+                for provider, account, app, path, revision in db.execute(
+                    "SELECT provider, account, app, path, link_revision "
+                    "FROM app_folders ORDER BY id",
                 )
             ]
 
@@ -274,9 +288,14 @@ class Ledger:
         scope = folder.scope
         owner = (scope.provider, scope.account, scope.source)
         with self._connect() as db:
+            db.execute(
+                "DELETE FROM app_choices WHERE folder IN "
+                "(SELECT id FROM app_folders WHERE provider=? AND account=? AND app=?)",
+                owner,
+            )
             if folder.path is None:
                 db.execute(
-                    "UPDATE app_folders SET path=NULL "
+                    "UPDATE app_folders SET path=NULL, link_revision=link_revision+1 "
                     "WHERE provider=? AND account=? AND app=?",
                     owner,
                 )
@@ -285,40 +304,116 @@ class Ledger:
                 db.execute(
                     """INSERT INTO app_folders(provider, account, app, path)
                     VALUES (?, ?, ?, ?) ON CONFLICT(provider, account, app)
-                    DO UPDATE SET path=excluded.path""",
+                    DO UPDATE SET path=excluded.path, link_revision=link_revision+1""",
                     (*owner, folder.path),
                 )
             except sqlite3.IntegrityError:
                 message = "This folder is already linked to a different source."
                 raise InputError(message) from None
 
-    def collect(self, folder: AppFolder, rows: list[Observation]) -> None:
+    @staticmethod
+    def _folder_id(db: sqlite3.Connection, folder: AppFolder) -> int | None:
         scope = folder.scope
+        active = db.execute(
+            "SELECT id FROM app_folders WHERE provider=? AND account=? "
+            "AND app=? AND path=? AND link_revision=?",
+            (
+                scope.provider,
+                scope.account,
+                scope.source,
+                folder.path,
+                folder.revision,
+            ),
+        ).fetchone()
+        return active[0] if active else None
+
+    @staticmethod
+    def _write_events(
+        db: sqlite3.Connection,
+        folder_id: int,
+        rows: list[Observation],
+    ) -> None:
+        db.executemany(
+            """INSERT INTO app_events VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(folder, identity) DO UPDATE SET
+                day=excluded.day, inputs=excluded.inputs, outputs=excluded.outputs
+            WHERE day!=excluded.day OR inputs!=excluded.inputs
+                OR outputs!=excluded.outputs""",
+            [
+                (
+                    folder_id,
+                    entry.identity,
+                    entry.day.isoformat(),
+                    entry.usage.inputs,
+                    entry.usage.outputs,
+                )
+                for entry in rows
+            ],
+        )
+
+    def collect(
+        self,
+        folder: AppFolder,
+        rows: list[Observation],
+        versions: dict[str, str],
+    ) -> dict[str, str]:
+        # Check the revision from before file reads once, under the same write
+        # lock that protects both pruning decisions and updating chart data.
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute(
-                "SELECT id FROM app_folders WHERE provider=? AND account=? "
-                "AND app=? AND path=?",
-                (scope.provider, scope.account, scope.source, folder.path),
-            ).fetchone()
-            if not active:
-                return
-            db.executemany(
-                """INSERT INTO app_events VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(folder, identity) DO UPDATE SET
-                    day=excluded.day, inputs=excluded.inputs, outputs=excluded.outputs
-                WHERE day!=excluded.day OR inputs!=excluded.inputs
-                    OR outputs!=excluded.outputs""",
-                [
-                    (
-                        active[0],
-                        entry.identity,
-                        entry.day.isoformat(),
-                        entry.usage.inputs,
-                        entry.usage.outputs,
+            folder_id = self._folder_id(db, folder)
+            if folder_id is None:
+                message = "Linked app folder changed. Refresh and try again."
+                raise InputError(message)
+            choices = {}
+            saved = db.execute(
+                "SELECT identity, version, selection FROM app_choices WHERE folder=?",
+                (folder_id,),
+            ).fetchall()
+            for identity, version, selection in saved:
+                if versions.get(identity) == version:
+                    choices[identity] = selection
+                else:
+                    db.execute(
+                        "DELETE FROM app_choices WHERE folder=? AND identity=?",
+                        (folder_id, identity),
                     )
-                    for entry in rows
-                ],
+            self._write_events(db, folder_id, rows)
+            return choices
+
+    def save_choice(
+        self,
+        conflict: Conflict,
+        choice: Observation,
+        selection: str,
+        expected: str | None,
+    ) -> None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            folder_id = self._folder_id(db, conflict.folder)
+            if folder_id is None or choice not in conflict.options:
+                message = "Conflicting records changed. Refresh and choose again."
+                raise InputError(message)
+            saved = db.execute(
+                "SELECT version, selection FROM app_choices "
+                "WHERE folder=? AND identity=?",
+                (folder_id, conflict.identity),
+            ).fetchone()
+            prior = (conflict.version, expected) if expected is not None else None
+            if saved != prior:
+                message = "Saved choice changed. Refresh and choose again."
+                raise InputError(message)
+            db.execute(
+                """INSERT INTO app_choices VALUES (?, ?, ?, ?)
+                ON CONFLICT(folder, identity) DO UPDATE SET
+                    version=excluded.version, selection=excluded.selection""",
+                (folder_id, conflict.identity, conflict.version, selection),
+            )
+            self._write_events(db, folder_id, [choice])
+            # Invalidate any concurrent scan that started before this decision.
+            db.execute(
+                "UPDATE app_folders SET link_revision=link_revision+1 WHERE id=?",
+                (folder_id,),
             )
 
     def collected(self, scope: BillingScope) -> dict[date, Totals]:

@@ -27,6 +27,7 @@ from keydash.application.collection import (
     SourceHealth,
 )
 from keydash.domain import LIVE_MODELS, BillingScope, InputError
+from keydash.presentation.conflicts import Choice, ConflictDialog
 from keydash.presentation.health import app_summary
 from keydash.presentation.style import label
 
@@ -135,12 +136,23 @@ class _Result(QObject):
 
 
 class _ScanJob(QRunnable):
-    def __init__(self, collector: Collector) -> None:
+    def __init__(self, collector: Collector, choice: Choice | None = None) -> None:
         super().__init__()
         self.collector = collector
+        self.choice = choice
+        self.error = ""
         self.result = _Result()
 
     def run(self) -> None:
+        if self.choice:
+            try:
+                self.collector.resolve(*self.choice)
+            except InputError:
+                self.error = "Choice not saved. Records changed or are unavailable."
+            except Exception:
+                self.error = (
+                    "Could not save your choice. Check local storage and retry."
+                )
         try:
             result = self.collector.scan()
         except Exception:
@@ -167,10 +179,40 @@ class AppControls(QObject):
         self.button.clicked.connect(self.open_dialog)
         self.status = label("")
         self.details: dict[BillingScope, SourceHealth] = {}
+        self.review = QPushButton(owner)
+        self.review.setObjectName("secondary")
+        self.review.hide()
+        self.review.clicked.connect(self.review_copies)
+        self.current: SourceHealth | None = None
+        self.pending: Choice | None = None
+        self.notice: tuple[BillingScope, str] | None = None
         self.timer = QTimer(self)
         self.timer.setInterval(INTERVAL)
         self.timer.timeout.connect(self.start)
         self.job: _ScanJob | None = None
+
+    def show_review(self, health: SourceHealth | None) -> None:
+        self.current = health
+        if not health or not health.conflicts:
+            self.review.hide()
+            return
+        count = sum(c.selected is None for c in health.conflicts)
+        self.review.setText(
+            f"Resolve conflicts ({count})" if count else "Review choices",
+        )
+        self.review.show()
+
+    def review_copies(self) -> None:
+        if not self.current or not self.current.conflicts:
+            return
+        self.picker = ConflictDialog(self.owner, self.current.conflicts)
+        self.picker.accepted.connect(self.apply_choice)
+        self.picker.open()
+
+    def apply_choice(self) -> None:
+        self.pending = self.picker.choice()
+        if self.pending and not self.job:
+            self._launch()
 
     def open_dialog(self) -> None:
         try:
@@ -203,16 +245,25 @@ class AppControls(QObject):
             return
         if not self.timer.isActive():
             self.timer.start()
-        self.job = _ScanJob(self.collector)
+        self._launch()
+
+    def _launch(self) -> None:
+        self.job = _ScanJob(self.collector, self.pending)
+        self.pending = None
         self.job.result.ready.connect(self.complete)
         self.button.setEnabled(False)
-        self.status.setText("Checking app logs…")
+        self.review.setEnabled(False)
+        self.status.setText(
+            "Saving choice…" if self.job.choice else "Checking app logs…",
+        )
         QThreadPool.globalInstance().start(self.job)
 
     @Slot(object)
     def complete(self, result: Scan | None) -> None:
+        job = self.job
         self.job = None
         self.button.setEnabled(True)
+        self.review.setEnabled(True)
         self.status.setToolTip("")
         self.details = {h.scope: h for h in result.details} if result else {}
         issues = []
@@ -228,6 +279,12 @@ class AppControls(QObject):
             self.status.setText("App checks every 30s")
         self.status.setToolTip("<br>".join(issues))
         self.status.setStyleSheet("color: #ffc880;" if issues or result is None else "")
-        if result and result.updated:
+        if job and job.choice:
+            scope = job.choice[0].folder.scope
+            self.notice = (scope, job.error) if job.error else None
+            self.changed.emit()
+        elif result and result.updated:
             self.changed.emit()
         self.checked.emit()
+        if self.pending:
+            self._launch()

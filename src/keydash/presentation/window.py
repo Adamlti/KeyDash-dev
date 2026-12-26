@@ -202,9 +202,7 @@ class TrackerWindow(QWidget):
         self.refresh.clicked.connect(self.refresh_reports)
         controls.addWidget(self.refresh)
         layout.addLayout(controls)
-        self.freshness = label("")
-        self.freshness.setWordWrap(True)
-        layout.addWidget(self.freshness)
+        layout.addLayout(self._review_row())
         self.empty = self._welcome()
         layout.addWidget(self.empty, 10)
         self.tokens = Chart("Tokens", "")
@@ -222,6 +220,14 @@ class TrackerWindow(QWidget):
         self.period.days.currentIndexChanged.connect(self.draw)
         self.period.end.dateChanged.connect(self.draw)
         self.refresh_reports()
+
+    def _review_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        self.freshness = label("")
+        self.freshness.setWordWrap(True)
+        row.addWidget(self.freshness, 1)
+        row.addWidget(self.apps.review)
+        return row
 
     def _heading(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -252,6 +258,7 @@ class TrackerWindow(QWidget):
         self.refresh.setText("Refresh")
 
     def refresh_reports(self) -> None:
+        self.apps.notice = None
         self.status.setToolTip("")
         self.status.setStyleSheet("")
         self.refresh.setEnabled(False)
@@ -358,6 +365,7 @@ class TrackerWindow(QWidget):
         self.select()
 
     def clear(self, message: str) -> None:
+        self.apps.show_review(None)
         self.freshness.hide()
         self.series = Series({}, {})
         for chart in (self.tokens, self.requests, self.spend):
@@ -389,6 +397,8 @@ class TrackerWindow(QWidget):
 
     def update_freshness(self) -> None:
         source = self.source.currentData()
+        health = self.apps.details.get(source.scope) if source else None
+        self.apps.show_review(health)
         if not source:
             self.freshness.hide()
             return
@@ -396,8 +406,11 @@ class TrackerWindow(QWidget):
             source,
             self.series,
             self.period.dates(),
-            self.apps.details.get(source.scope),
+            health,
         )
+        if self.apps.notice and self.apps.notice[0] == source.scope:
+            text = f"{self.apps.notice[1]}  ·  {text}"
+            warning = True
         self.freshness.setText(text)
         self.freshness.setStyleSheet("color: #ffc880;" if warning else "")
         self.freshness.show()

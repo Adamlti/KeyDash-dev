@@ -35,8 +35,21 @@ to identify affected sources.
 - Copies of the same event count once. The last revision within a file wins.
   If files disagree about a timestamp or token counts, Keydash keeps any
   previously saved value and skips new disputed events. It still imports
-  undisputed events. Move obsolete copies outside the linked folder and
-  click **Refresh**. Changing a file’s modification time cannot settle a dispute.
+  undisputed events. Choose the affected source and click **Resolve conflicts**,
+  even if the chart is empty. Select an event, compare the copies and click
+  **Use selected copy**. Each row shows UTC time, the day used in the chart,
+  input and output tokens, and the total. No choice is made for you.
+- **Cancel** leaves the saved figures alone. A selection counts once and
+  survives refresh and restart. The original files stay untouched. To switch
+  copies, click **Review choices**. While other conflicts remain, use
+  **Resolve conflicts** and select the event marked **Choice saved**.
+- Keydash remembers your choice for that linked source and set of values.
+  If the versions change, review the new copies. If they agree or only one
+  remains, Keydash uses that version and clears the choice. Unlinking or
+  replacing the folder clears its choices and keeps recorded history.
+  A change during review can prevent a save. Reopen the picker to see the
+  current copies. This feature applies to app logs only. Correct rejected
+  provider reports at the source and refresh them separately.
 - A gap in Codex token history can hide events. For two samples on the same
   UTC day, Keydash uses the change in cumulative counts. At a day boundary
   or on the first sample, it uses the last event counts when supplied.

@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from keydash.application.exports import Record, count, decode, instant, items, r
 from keydash.domain import (
     AppFolder,
     BillingScope,
+    Conflict,
     InputError,
     Observation,
     TrackingHistory,
@@ -79,7 +80,12 @@ def _counts(row: Record) -> Usage:
 
 
 def _delta(
-    info: Record, total: Usage, previous: Usage, warnings: set[str], *, same_day: bool,
+    info: Record,
+    total: Usage,
+    previous: Usage,
+    warnings: set[str],
+    *,
+    same_day: bool,
 ) -> Usage:
     change = Usage(total.inputs - previous.inputs, total.outputs - previous.outputs)
     if info.get("last_token_usage") is None:
@@ -221,6 +227,7 @@ class SourceHealth:
     scope: BillingScope
     latest: datetime | None
     warnings: tuple[str, ...]
+    conflicts: tuple[Conflict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,30 +244,91 @@ class _Snapshot:
     health: SourceHealth
 
 
-def _merge(scope: BillingScope, files: dict[Path, _File]) -> _Snapshot:
+def _selection(event: Observation) -> str:
+    value = (
+        f"{event.day.isoformat()}|{event.at.isoformat()}|"
+        f"{event.usage.inputs}|{event.usage.outputs}"
+    )
+    return sha256(value.encode()).hexdigest()
+
+
+def _order(event: Observation) -> tuple[datetime, date, int, int]:
+    return event.at, event.day, event.usage.inputs, event.usage.outputs
+
+
+def _conflict(folder: AppFolder, options: set[Observation]) -> Conflict:
+    ordered = tuple(sorted(options, key=_order))
+    version = sha256("|".join(_selection(e) for e in ordered).encode()).hexdigest()
+    return Conflict(folder, ordered[0].identity, version, ordered)
+
+
+def _merge(
+    folder: AppFolder,
+    files: dict[Path, _File],
+    choices: dict[str, str],
+) -> _Snapshot:
     # Within a file the last revision wins. Across files no order is authoritative.
     accepted: dict[str, Observation] = {}
-    conflicts: set[str] = set()
+    candidates: dict[str, set[Observation]] = {}
+    conflicts: list[Conflict] = []
     warnings: set[str] = set()
     if not files:
         warnings.add("No matching log files.")
     for parsed in files.values():
         warnings.update(parsed.warnings)
         for key, event in parsed.events.items():
-            old = accepted.setdefault(key, event)
-            if old != event:
-                conflicts.add(key)
-    for key in conflicts:
+            first = accepted.setdefault(key, event)
+            if first != event:
+                candidates.setdefault(key, {first}).add(event)
+    for key, options in sorted(candidates.items()):
         del accepted[key]
-    if conflicts:
-        warnings.add(
-            f"Conflicting records ({len(conflicts)}). Keep one copy and refresh.",
+        dispute = _conflict(folder, options)
+        selected = next(
+            (e for e in dispute.options if choices.get(key) == _selection(e)),
+            None,
         )
+        conflicts.append(
+            Conflict(
+                folder,
+                key,
+                dispute.version,
+                dispute.options,
+                selected,
+            ),
+        )
+        if selected is not None:
+            accepted[key] = selected
+    unresolved = sum(dispute.selected is None for dispute in conflicts)
+    if unresolved:
+        warnings.add(f"Conflicting records ({unresolved}).")
     latest = max((event.at for event in accepted.values()), default=None)
     return _Snapshot(
         files,
         accepted,
-        SourceHealth(scope, latest, tuple(sorted(warnings))),
+        SourceHealth(folder.scope, latest, tuple(sorted(warnings)), tuple(conflicts)),
+    )
+
+
+def _read_folder(folder: AppFolder, cached: dict[Path, _File]) -> dict[Path, _File]:
+    root = Path(folder.path or "")
+    if not root.is_absolute() or root == root.parent:
+        raise ValueError
+    return {
+        path: _read(path, folder.scope, cached.get(path))
+        for path in _files(root, folder.scope.source, DEPTH[folder.scope.source])
+    }
+
+
+def _unchanged(folder: AppFolder, files: dict[Path, _File]) -> bool:
+    paths = set(
+        _files(
+            Path(folder.path or ""),
+            folder.scope.source,
+            DEPTH[folder.scope.source],
+        ),
+    )
+    return paths == files.keys() and all(
+        _stamp(path) == parsed.stamp for path, parsed in files.items()
     )
 
 
@@ -290,34 +358,61 @@ class Collector:
         _validate(scope)
         self._history.set_folder(AppFolder(scope, None))
 
+    def resolve(self, conflict: Conflict, choice: Observation) -> None:
+        try:
+            self._resolve(conflict, choice)
+        except Exception:
+            self._seen.pop(conflict.folder, None)
+            message = "Conflicting records changed. Refresh and choose again."
+            raise InputError(message) from None
+
+    def _resolve(self, conflict: Conflict, choice: Observation) -> None:
+        folder = conflict.folder
+        _validate(folder.scope)
+        previous = self._seen.get(folder)
+        if (
+            folder not in self.folders()
+            or not previous
+            or conflict not in previous.health.conflicts
+            or choice not in conflict.options
+        ):
+            raise ValueError
+        files = _read_folder(folder, {})
+        current = _merge(folder, files, {}).health.conflicts
+        if not any(
+            live.identity == conflict.identity
+            and live.version == conflict.version
+            and live.options == conflict.options
+            for live in current
+        ) or not _unchanged(folder, files):
+            raise ValueError
+        expected = _selection(conflict.selected) if conflict.selected else None
+        self._history.save_choice(conflict, choice, _selection(choice), expected)
+
     def _scan_folder(self, folder: AppFolder) -> tuple[int, SourceHealth]:
         scope = folder.scope
         _validate(scope)
-        root = Path(folder.path or "")
-        if not root.is_absolute() or root == root.parent:
-            raise ValueError
         previous = self._seen.get(folder)
         cached = previous.files if previous else {}
-        files = {
-            path: _read(path, scope, cached.get(path))
-            for path in _files(root, scope.source, DEPTH[scope.source])
-        }
+        files = _read_folder(folder, cached)
         if (
             previous
             and files.keys() == cached.keys()
             and all(parsed is cached[path] for path, parsed in files.items())
         ):
             return 0, previous.health
-        snapshot = _merge(scope, files)
+        snapshot = _merge(folder, files, {})
         changes = [
             event
             for key, event in snapshot.accepted.items()
             if not previous or previous.accepted.get(key) != event
         ]
-        if changes:
-            self._history.collect(folder, changes)
+        versions = {c.identity: c.version for c in snapshot.health.conflicts}
+        choices = self._history.collect(folder, changes, versions)
+        if choices:
+            snapshot = _merge(folder, files, choices)
         self._seen[folder] = snapshot
-        return int(bool(changes)), snapshot.health
+        return int(bool(changes or choices)), snapshot.health
 
     def scan(self) -> Scan:
         failed: list[BillingScope] = []
