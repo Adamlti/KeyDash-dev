@@ -224,6 +224,7 @@ class Observation:
     identity: str
     day: date
     usage: Usage
+    at: datetime
 
 
 class TrackingHistory(History, BillingHistory, Protocol):
