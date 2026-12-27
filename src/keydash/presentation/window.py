@@ -23,7 +23,13 @@ from PySide6.QtWidgets import (
 from keydash.application.billing import API, CSV
 from keydash.application.collection import APPS
 from keydash.application.tracking import Series, Source, Tracker
-from keydash.domain import LIVE_MODELS, BillingScope, InputError
+from keydash.domain import (
+    LIVE_MODELS,
+    BillingScope,
+    InputError,
+    ReportVersion,
+    StaleReportError,
+)
 from keydash.presentation.apps import AppControls
 from keydash.presentation.charts import Chart, Period, Point, money
 from keydash.presentation.health import summary
@@ -40,6 +46,7 @@ class ImportDialog(QDialog):
     def __init__(self, owner: "TrackerWindow") -> None:
         super().__init__(owner)
         self.owner = owner
+        self.versions = owner.versions
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Import daily report")
         self.setMinimumWidth(510)
@@ -90,6 +97,7 @@ class ImportDialog(QDialog):
         layout.addWidget(self.error)
         self.choose = QPushButton("Choose report and import")
         layout.addWidget(self.choose)
+        self.cancel = self._cancel_button(layout)
         self.provider.currentTextChanged.connect(self.accounts)
         self.choose.clicked.connect(self.load)
         current = owner.source.currentData()
@@ -98,6 +106,14 @@ class ImportDialog(QDialog):
         self.accounts()
         if current and current.scope.source == CSV:
             self.account.setCurrentText(current.scope.account)
+
+    def _cancel_button(self, layout: QVBoxLayout) -> QPushButton:
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("secondary")
+        cancel.clicked.connect(self.reject)
+        cancel.hide()
+        layout.addWidget(cancel)
+        return cancel
 
     def accounts(self) -> None:
         self.account.clear()
@@ -129,12 +145,33 @@ class ImportDialog(QDialog):
 
     def stop_imports(self) -> None:
         try:
-            self.owner.tracker.unlink(self.scope())
+            self.owner.tracker.unlink(
+                self.scope(),
+                expected=self.versions.get(self.scope(), ReportVersion()),
+            )
+        except StaleReportError as error:
+            self.stale(error)
+            return
         except Exception:
             self.error.setText("Could not unlink reports. Check local storage.")
             return
         self.accept()
         self.owner.links_changed(None)
+
+    def stale(self, error: StaleReportError) -> None:
+        self.error.setText(str(error))
+        self.account.setEnabled(False)
+        self.provider.setEnabled(False)
+        self.unlink.hide()
+        self.cancel.show()
+        self.choose.setText("Review latest version")
+        self.choose.clicked.disconnect(self.load)
+        self.choose.clicked.connect(self.review_latest)
+
+    def review_latest(self) -> None:
+        scope = self.scope()
+        self.reject()
+        self.owner.links_changed(Source(scope), review=True)
 
     def load(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -150,7 +187,11 @@ class ImportDialog(QDialog):
                 Path(path),
                 self.provider.currentText(),
                 self.account.currentText(),
+                expected=self.versions.get(self.scope(), ReportVersion()),
             )
+        except StaleReportError as error:
+            self.stale(error)
+            return
         except InputError as error:
             self.account.clearEditText()
             self.error.setText(str(error))
@@ -227,6 +268,8 @@ class TrackerWindow(QWidget):
         self.freshness.setWordWrap(True)
         row.addWidget(self.freshness, 1)
         row.addWidget(self.apps.review)
+        row.addWidget(self.apps.latest)
+        row.addWidget(self.apps.dismiss)
         return row
 
     def _heading(self) -> QHBoxLayout:
@@ -240,33 +283,36 @@ class TrackerWindow(QWidget):
         row.addWidget(self.status)
         return row
 
-    def links_changed(self, selected: Source | None) -> None:
+    def links_changed(self, selected: Source | None, *, review: bool = False) -> None:
         self.status.setToolTip("")
         self.status.setStyleSheet("")
         try:
-            self.links = self.tracker.links()
+            self.links, self.versions = self.tracker.report_state()
         except Exception:
             self.links = []
+            self.versions = {}
             self.status.setText("Could not read links. Refresh to retry.")
         else:
-            self.status.setText(
+            message = (
                 "Report linked for automatic refresh."
                 if selected
-                else "Reports unlinked. History kept.",
+                else "Reports unlinked. History kept."
             )
+            self.status.setText("Showing latest saved figures." if review else message)
         self.reload(selected or self.source.currentData())
         self.refresh.setText("Refresh")
 
     def refresh_reports(self) -> None:
-        self.apps.notice = None
+        self.apps.clear_notice()
         self.status.setToolTip("")
         self.status.setStyleSheet("")
         self.refresh.setEnabled(False)
         try:
-            self.links = self.tracker.links()
             result = self.tracker.refresh()
+            self.links, self.versions = self.tracker.report_state()
         except Exception:
             self.links = []
+            self.versions = {}
             self.status.setText("Refresh failed. Showing saved data.")
             self.status.setStyleSheet("color: #ffaaa4;")
         else:
@@ -398,7 +444,7 @@ class TrackerWindow(QWidget):
     def update_freshness(self) -> None:
         source = self.source.currentData()
         health = self.apps.details.get(source.scope) if source else None
-        self.apps.show_review(health)
+        self.apps.show_review(health, source.scope if source else None)
         if not source:
             self.freshness.hide()
             return

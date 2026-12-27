@@ -26,6 +26,8 @@ from keydash.domain import (
     InputError,
     KeyId,
     ReportLink,
+    ReportVersion,
+    StaleReportError,
     Totals,
     TrackingHistory,
     Usage,
@@ -125,9 +127,10 @@ class Tracker:
                 daily,
                 {d: v.cost for d, v in daily.items() if v.cost is not None},
             )
-        usage = self._history.imported_usage(scope) if scope.source == CSV else {}
+        if scope.source == CSV:
+            return Series(*self._history.report_data(scope))
         costs = {r.day: r.micros for r in self._history.charges(scope)}
-        return Series(usage, costs)
+        return Series({}, costs)
 
     @staticmethod
     def _load(path: Path, provider: str) -> Series:
@@ -142,8 +145,17 @@ class Tracker:
             message = "Choose a file saved directly on this device."
             raise InputError(message)
         try:
+            before = path.stat()
             with path.open(encoding="utf-8-sig", newline="") as stream:
-                return _parse(stream.read(MAX_IMPORT + 1), provider)
+                parsed = _parse(stream.read(MAX_IMPORT + 1), provider)
+            after = path.stat()
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (
+                after.st_ino,
+                after.st_size,
+                after.st_mtime_ns,
+            ):
+                message = "The report changed while being read. Try again."
+                raise StaleReportError(message)
         except InputError:
             raise
         except (
@@ -159,6 +171,8 @@ class Tracker:
                 "Check the provider, format, dates and values. Nothing was imported."
             )
             raise InputError(message) from None
+        else:
+            return parsed
 
     def _save(self, link: ReportLink, parsed: Series, *, automatic: bool) -> None:
         if (link.usage and not parsed.usage) or (link.billing and not parsed.charges):
@@ -173,21 +187,60 @@ class Tracker:
             automatic=automatic,
         )
 
-    def import_file(self, path: Path, provider: str, account: str) -> Source:
+    def import_file(
+        self,
+        path: Path,
+        provider: str,
+        account: str,
+        *,
+        expected: ReportVersion | None = None,
+    ) -> Source:
         scope = BillingScope(provider, account.strip(), CSV)
         BillingService.validate(scope, CSV)
         path = path.absolute()
+        version = expected or self.report_state()[1].get(scope, ReportVersion())
         parsed = self._load(path, provider)
-        link = ReportLink(scope, str(path), bool(parsed.usage), bool(parsed.charges))
+        link = ReportLink(
+            scope,
+            str(path),
+            bool(parsed.usage),
+            bool(parsed.charges),
+            version,
+        )
         self._save(link, parsed, automatic=False)
         return Source(scope)
 
-    def links(self) -> list[ReportLink]:
-        return self._history.report_links()
+    def report_state(
+        self,
+    ) -> tuple[list[ReportLink], dict[BillingScope, ReportVersion]]:
+        return self._history.report_state()
 
-    def unlink(self, scope: BillingScope) -> None:
+    def links(self) -> list[ReportLink]:
+        return self.report_state()[0]
+
+    def unlink(
+        self,
+        scope: BillingScope,
+        *,
+        expected: ReportVersion | None = None,
+    ) -> None:
         BillingService.validate(scope, CSV)
-        self._history.unlink(scope)
+        version = expected or self.report_state()[1].get(scope, ReportVersion())
+        self._history.unlink(scope, version)
+
+    def _refresh_link(self, link: ReportLink) -> None:
+        path = Path(link.path)
+        if not path.is_absolute():
+            raise ValueError
+        try:
+            self._save(link, self._load(path, link.scope.provider), automatic=True)
+        except StaleReportError:
+            # Only an automatic update may be retried. A manual action, even
+            # relinking the same path, supersedes the entire pending refresh.
+            latest = next((item for item in self.links() if item == link), None)
+            if not latest or latest.version.manual != link.version.manual:
+                raise
+            self._save(latest, self._load(path, link.scope.provider), automatic=True)
 
     def refresh(self) -> RefreshResult:
         links = self.links()
@@ -195,11 +248,7 @@ class Tracker:
         for link in links:
             try:
                 BillingService.validate(link.scope, CSV)
-                path = Path(link.path)
-                if not path.is_absolute():
-                    failed.append(link)
-                    continue
-                self._save(link, self._load(path, link.scope.provider), automatic=True)
+                self._refresh_link(link)
             except Exception:
                 # Each file has its own transaction. Keep refreshing other accounts.
                 failed.append(link)

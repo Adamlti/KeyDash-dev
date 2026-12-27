@@ -60,6 +60,12 @@ A missing or invalid file leaves the last good figures visible. Hover over
 the warning to identify the file. Other files still refresh. Restore the
 file and click **Refresh** to retry.
 
+If two windows update the same account, a delayed automatic refresh can
+retry once by rereading the file. It cannot restore a link you removed or
+replaced. If a manual import or unlink is out of date, use **Review latest
+version** to see the saved figures, or **Cancel** to close the dialog.
+Reopen **Import CSV** to make a new decision.
+
 Keydash saves the file paths in its local database. Keep each file dedicated
 to one provider and account. To stop reading an account's reports, open
 **Import CSV**, select the provider and account, and click **Unlink reports

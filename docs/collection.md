@@ -43,6 +43,11 @@ to identify affected sources.
   survives refresh and restart. The original files stay untouched. To switch
   copies, click **Review choices**. While other conflicts remain, use
   **Resolve conflicts** and select the event marked **Choice saved**.
+- If two windows are open, a late scan can retry once with fresh data.
+  A choice you made on an older version is never applied automatically.
+  **Review latest version** checks the folder again and opens the same
+  event if it still has conflicting copies. Select a different row and
+  confirm to change it. **Cancel** leaves the latest saved figures in place.
 - Keydash remembers your choice for that linked source and set of values.
   If the versions change, review the new copies. If they agree or only one
   remains, Keydash uses that version and clears the choice. Unlinking or

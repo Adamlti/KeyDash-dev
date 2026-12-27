@@ -26,7 +26,7 @@ from keydash.application.collection import (
     Scan,
     SourceHealth,
 )
-from keydash.domain import LIVE_MODELS, BillingScope, InputError
+from keydash.domain import LIVE_MODELS, BillingScope, InputError, StaleChoiceError
 from keydash.presentation.conflicts import Choice, ConflictDialog
 from keydash.presentation.health import app_summary
 from keydash.presentation.style import label
@@ -76,7 +76,8 @@ class AppDialog(QDialog):
         self.choose = QPushButton("Choose folder and start")
         layout.addWidget(self.choose)
         self.active = QComboBox()
-        for folder in collector.folders():
+        self.opened = tuple(collector.folders())
+        for folder in self.opened:
             if folder.path:
                 scope = folder.scope
                 self.active.addItem(
@@ -112,6 +113,7 @@ class AppDialog(QDialog):
                 self.app.currentText(),
                 self.provider.currentText(),
                 self.account.text(),
+                expected=self.opened,
             )
         except InputError as error:
             self.error.setText(str(error))
@@ -124,7 +126,10 @@ class AppDialog(QDialog):
     def unlink(self) -> None:
         try:
             self.selected = self.active.currentData()
-            self.collector.unlink(self.selected)
+            self.collector.unlink(self.selected, expected=self.opened)
+        except InputError as error:
+            self.error.setText(str(error))
+            return
         except Exception:
             self.error.setText("Cannot stop collection. Check local storage.")
             return
@@ -141,20 +146,22 @@ class _ScanJob(QRunnable):
         self.collector = collector
         self.choice = choice
         self.error = ""
+        self.stale = False
         self.result = _Result()
 
     def run(self) -> None:
         if self.choice:
             try:
                 self.collector.resolve(*self.choice)
-            except InputError:
-                self.error = "Choice not saved. Records changed or are unavailable."
+            except StaleChoiceError:
+                self.stale = True
+                self.error = "Choice not saved. The source changed or is unavailable."
             except Exception:
                 self.error = (
                     "Could not save your choice. Check local storage and retry."
                 )
         try:
-            result = self.collector.scan()
+            result = self.collector.scan_with_retry()
         except Exception:
             result = None
         self.result.ready.emit(result)
@@ -183,6 +190,15 @@ class AppControls(QObject):
         self.review.setObjectName("secondary")
         self.review.hide()
         self.review.clicked.connect(self.review_copies)
+        self.latest = QPushButton("Review latest version", owner)
+        self.dismiss = QPushButton("Cancel", owner)
+        self.dismiss.setObjectName("secondary")
+        self.latest.clicked.connect(self.review_latest)
+        self.dismiss.clicked.connect(self.clear_notice)
+        self.latest.hide()
+        self.dismiss.hide()
+        self.stale_id: str | None = None
+        self.reopening = False
         self.current: SourceHealth | None = None
         self.pending: Choice | None = None
         self.notice: tuple[BillingScope, str] | None = None
@@ -191,9 +207,17 @@ class AppControls(QObject):
         self.timer.timeout.connect(self.start)
         self.job: _ScanJob | None = None
 
-    def show_review(self, health: SourceHealth | None) -> None:
+    def show_review(
+        self,
+        health: SourceHealth | None,
+        scope: BillingScope | None = None,
+    ) -> None:
         self.current = health
-        if not health or not health.conflicts:
+        show_notice = self.notice is not None and self.notice[0] == scope
+        stale = show_notice and self.stale_id is not None
+        self.latest.setVisible(stale)
+        self.dismiss.setVisible(show_notice)
+        if stale or not health or not health.conflicts:
             self.review.hide()
             return
         count = sum(c.selected is None for c in health.conflicts)
@@ -201,6 +225,32 @@ class AppControls(QObject):
             f"Resolve conflicts ({count})" if count else "Review choices",
         )
         self.review.show()
+
+    def clear_notice(self) -> None:
+        self.notice = None
+        self.stale_id = None
+        self.reopening = False
+        self.checked.emit()
+
+    def review_latest(self) -> None:
+        if not self.job and self.stale_id:
+            self.reopening = True
+            self._launch()
+
+    def _reopen(self) -> None:
+        self.reopening = False
+        if not self.notice or (self.current and self.current.scope != self.notice[0]):
+            return
+        target = self.stale_id
+        self.clear_notice()
+        self.changed.emit()
+        if not self.current:
+            return
+        for index, conflict in enumerate(self.current.conflicts):
+            if conflict.identity == target:
+                self.review_copies()
+                self.picker.events.setCurrentIndex(index)
+                return
 
     def review_copies(self) -> None:
         if not self.current or not self.current.conflicts:
@@ -225,6 +275,7 @@ class AppControls(QObject):
         self.dialog.open()
 
     def link_changed(self) -> None:
+        self.clear_notice()
         self.details.pop(self.dialog.selected, None)
         self.selected.emit(self.dialog.selected)
         self.start()
@@ -238,10 +289,14 @@ class AppControls(QObject):
             self.status.setText("Cannot read app links")
             return
         if not active:
+            had_details = bool(self.details)
             self.details.clear()
             self.timer.stop()
             self.status.clear()
             self.status.setToolTip("")
+            if had_details:
+                self.clear_notice()
+                self.changed.emit()
             return
         if not self.timer.isActive():
             self.timer.start()
@@ -253,6 +308,7 @@ class AppControls(QObject):
         self.job.result.ready.connect(self.complete)
         self.button.setEnabled(False)
         self.review.setEnabled(False)
+        self.latest.setEnabled(False)
         self.status.setText(
             "Saving choice…" if self.job.choice else "Checking app logs…",
         )
@@ -264,6 +320,7 @@ class AppControls(QObject):
         self.job = None
         self.button.setEnabled(True)
         self.review.setEnabled(True)
+        self.latest.setEnabled(True)
         self.status.setToolTip("")
         self.details = {h.scope: h for h in result.details} if result else {}
         issues = []
@@ -282,9 +339,12 @@ class AppControls(QObject):
         if job and job.choice:
             scope = job.choice[0].folder.scope
             self.notice = (scope, job.error) if job.error else None
+            self.stale_id = job.choice[0].identity if job.stale else None
             self.changed.emit()
         elif result and result.updated:
             self.changed.emit()
         self.checked.emit()
+        if self.reopening:
+            self._reopen()
         if self.pending:
             self._launch()

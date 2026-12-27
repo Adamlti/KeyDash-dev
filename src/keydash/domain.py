@@ -43,6 +43,14 @@ class InputError(ValueError):
     """Safe validation message suitable for display."""
 
 
+class StaleChoiceError(InputError):
+    """A local record decision no longer matches its reviewed snapshot."""
+
+
+class AppVersionConflictError(InputError):
+    """An app update raced with a newer saved source revision."""
+
+
 class Failure(StrEnum):
     INVALID = "Invalid key. Check the selected credential."
     LIMITED = "Request limit reached. Try again later."
@@ -205,12 +213,23 @@ class BillingHistory(Protocol):
     ) -> None: ...
 
 
+class StaleReportError(InputError):
+    """A concurrent change invalidated an open report or link."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReportVersion:
+    revision: int = 0
+    manual: int = 0
+
+
 @dataclass(frozen=True, slots=True)
 class ReportLink:
     scope: BillingScope
     path: str
     usage: bool
     billing: bool
+    version: ReportVersion = field(default=ReportVersion(), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +256,13 @@ class Conflict:
     selected: Observation | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class CollectionState:
+    folder: AppFolder
+    choices: dict[str, str]
+    changed: bool
+
+
 class TrackingHistory(History, BillingHistory, Protocol):
     def folders(self) -> list[AppFolder]: ...
     def set_folder(self, folder: AppFolder) -> None: ...
@@ -246,18 +272,23 @@ class TrackingHistory(History, BillingHistory, Protocol):
         folder: AppFolder,
         rows: list[Observation],
         versions: dict[str, str],
-    ) -> dict[str, str]: ...
+    ) -> CollectionState: ...
     def save_choice(
         self,
         conflict: Conflict,
         choice: Observation,
         selection: str,
         expected: str | None,
-    ) -> None: ...
-    def report_links(self) -> list[ReportLink]: ...
-    def unlink(self, scope: BillingScope) -> None: ...
+    ) -> AppFolder: ...
+    def report_state(
+        self,
+    ) -> tuple[list[ReportLink], dict[BillingScope, ReportVersion]]: ...
+    def unlink(self, scope: BillingScope, expected: ReportVersion) -> None: ...
     def usage_accounts(self, provider: str) -> list[str]: ...
-    def imported_usage(self, scope: BillingScope) -> dict[date, Totals]: ...
+    def report_data(
+        self,
+        scope: BillingScope,
+    ) -> tuple[dict[date, Totals], dict[date, int]]: ...
     def save_report(
         self,
         link: ReportLink,

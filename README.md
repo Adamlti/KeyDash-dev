@@ -55,6 +55,8 @@ When two logs disagree about the same event, select the affected app in the dash
 
 You can change a saved selection with **Review choices**. If another event still needs a decision, use **Resolve conflicts** and select the event marked **Choice saved**. [How saved choices work](docs/collection.md#resolve-warnings)
 
+If another window saves a change first, Keydash warns you and keeps the newer figures. Click **Review latest version** to compare the current copies, or **Cancel** to leave the saved choice alone.
+
 ## Prepare your own report
 
 Convert your provider export or application logs into a UTF-8 CSV with **one row per calendar day**. Start from the [blank template](docs/usage-template.csv) or use the exact header that matches your data.

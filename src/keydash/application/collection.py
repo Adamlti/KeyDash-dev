@@ -1,7 +1,7 @@
 """Read selected local session folders. Retain only daily usage and opaque IDs."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -11,10 +11,12 @@ from keydash.application.billing import BillingService
 from keydash.application.exports import Record, count, decode, instant, items, record
 from keydash.domain import (
     AppFolder,
+    AppVersionConflictError,
     BillingScope,
     Conflict,
     InputError,
     Observation,
+    StaleChoiceError,
     TrackingHistory,
     Usage,
 )
@@ -216,7 +218,8 @@ def _read(path: Path, scope: BillingScope, cached: _File | None) -> _File:
             elif row.get("type") in ("assistant", "gemini"):
                 warnings.add("Some messages lack usage.")
     if _stamp(path) != stamp:
-        raise ValueError
+        message = "Local file changed during the scan."
+        raise AppVersionConflictError(message)
     if not events:
         warnings.add("No recognized usage in one or more files.")
     return _File(stamp, events, warnings)
@@ -239,6 +242,7 @@ class Scan:
 
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
+    folder: AppFolder
     files: dict[Path, _File]
     accepted: dict[str, Observation]
     health: SourceHealth
@@ -303,6 +307,7 @@ def _merge(
         warnings.add(f"Conflicting records ({unresolved}).")
     latest = max((event.at for event in accepted.values()), default=None)
     return _Snapshot(
+        folder,
         files,
         accepted,
         SourceHealth(folder.scope, latest, tuple(sorted(warnings)), tuple(conflicts)),
@@ -335,14 +340,35 @@ def _unchanged(folder: AppFolder, files: dict[Path, _File]) -> bool:
 class Collector:
     def __init__(self, history: TrackingHistory) -> None:
         self._history = history
-        self._seen: dict[AppFolder, _Snapshot] = {}
+        self._seen: dict[BillingScope, _Snapshot] = {}
+        self._known: dict[BillingScope, AppFolder] = {}
 
     def folders(self) -> list[AppFolder]:
         return self._history.folders()
 
-    def link(self, path: Path, app: str, provider: str, account: str) -> BillingScope:
+    def _expected(
+        self,
+        scope: BillingScope,
+        expected: tuple[AppFolder, ...] | None,
+    ) -> AppFolder:
+        folders = self.folders() if expected is None else expected
+        return next(
+            (folder for folder in folders if folder.scope == scope),
+            AppFolder(scope, None, -1),
+        )
+
+    def link(
+        self,
+        path: Path,
+        app: str,
+        provider: str,
+        account: str,
+        *,
+        expected: tuple[AppFolder, ...] | None = None,
+    ) -> BillingScope:
         scope = BillingScope(provider, account.strip(), app)
         _validate(scope)
+        prior = self._expected(scope, expected)
         path = path.absolute()
         if (
             contains_credential(str(path))
@@ -351,86 +377,155 @@ class Collector:
         ):
             message = "Select a local app folder without credentials in its path."
             raise InputError(message)
-        self._history.set_folder(AppFolder(scope, str(path)))
+        self._history.set_folder(replace(prior, path=str(path)))
         return scope
 
-    def unlink(self, scope: BillingScope) -> None:
+    def unlink(
+        self,
+        scope: BillingScope,
+        *,
+        expected: tuple[AppFolder, ...] | None = None,
+    ) -> None:
         _validate(scope)
-        self._history.set_folder(AppFolder(scope, None))
+        self._history.set_folder(replace(self._expected(scope, expected), path=None))
 
     def resolve(self, conflict: Conflict, choice: Observation) -> None:
         try:
             self._resolve(conflict, choice)
+        except StaleChoiceError:
+            self._seen.pop(conflict.folder.scope, None)
+            raise
         except Exception:
-            self._seen.pop(conflict.folder, None)
-            message = "Conflicting records changed. Refresh and choose again."
+            message = "Could not save your choice. Check local storage and retry."
             raise InputError(message) from None
 
     def _resolve(self, conflict: Conflict, choice: Observation) -> None:
         folder = conflict.folder
         _validate(folder.scope)
-        previous = self._seen.get(folder)
+        previous = self._seen.get(folder.scope)
         if (
             folder not in self.folders()
             or not previous
             or conflict not in previous.health.conflicts
             or choice not in conflict.options
         ):
-            raise ValueError
-        files = _read_folder(folder, {})
-        current = _merge(folder, files, {}).health.conflicts
-        if not any(
-            live.identity == conflict.identity
-            and live.version == conflict.version
-            and live.options == conflict.options
-            for live in current
-        ) or not _unchanged(folder, files):
-            raise ValueError
+            message = "Conflicting records changed. Refresh and choose again."
+            raise StaleChoiceError(message)
+        self._check_choice_files(conflict)
         expected = _selection(conflict.selected) if conflict.selected else None
         self._history.save_choice(conflict, choice, _selection(choice), expected)
 
-    def _scan_folder(self, folder: AppFolder) -> tuple[int, SourceHealth]:
+    @staticmethod
+    def _check_choice_files(conflict: Conflict) -> None:
+        try:
+            files = _read_folder(conflict.folder, {})
+            current = _merge(conflict.folder, files, {}).health.conflicts
+            matching = any(
+                live.identity == conflict.identity
+                and live.version == conflict.version
+                and live.options == conflict.options
+                for live in current
+            )
+            if matching and _unchanged(conflict.folder, files):
+                return
+        except (ValueError, TypeError, KeyError, OSError, ArithmeticError):
+            message = "The log could not be read. Review the latest data."
+            raise StaleChoiceError(message) from None
+        message = "Local records changed or are unavailable. Refresh and choose again."
+        raise StaleChoiceError(message) from None
+
+    def _scan_folder(
+        self,
+        folder: AppFolder,
+        *,
+        fresh: bool = False,
+    ) -> tuple[int, SourceHealth]:
         scope = folder.scope
         _validate(scope)
-        previous = self._seen.get(folder)
-        cached = previous.files if previous else {}
+        previous = self._seen.get(scope)
+        cached = (
+            previous.files
+            if previous and previous.folder == folder and not fresh
+            else {}
+        )
         files = _read_folder(folder, cached)
         if (
             previous
+            and previous.folder == folder
+            and not fresh
             and files.keys() == cached.keys()
             and all(parsed is cached[path] for path, parsed in files.items())
         ):
             return 0, previous.health
+        if not _unchanged(folder, files):
+            message = "Local files changed during the scan."
+            raise AppVersionConflictError(message)
         snapshot = _merge(folder, files, {})
-        changes = [
-            event
-            for key, event in snapshot.accepted.items()
-            if not previous or previous.accepted.get(key) != event
-        ]
         versions = {c.identity: c.version for c in snapshot.health.conflicts}
-        choices = self._history.collect(folder, changes, versions)
-        if choices:
-            snapshot = _merge(folder, files, choices)
-        self._seen[folder] = snapshot
-        return int(bool(changes or choices)), snapshot.health
+        saved = self._history.collect(
+            folder,
+            list(snapshot.accepted.values()),
+            versions,
+        )
+        snapshot = _merge(saved.folder, files, saved.choices)
+        self._seen[scope] = snapshot
+        self._known[scope] = saved.folder
+        return int(saved.changed), snapshot.health
 
     def scan(self) -> Scan:
+        return self._scan(retry=False)
+
+    def scan_with_retry(self) -> Scan:
+        return self._scan(retry=True)
+
+    def _attempt(
+        self,
+        folder: AppFolder,
+        versions: dict[BillingScope, AppFolder],
+        *,
+        retry: bool,
+    ) -> tuple[int, SourceHealth | None]:
+        try:
+            return self._scan_folder(folder)
+        except AppVersionConflictError:
+            if not retry:
+                raise
+        # Reuse the latest revisions for folders we have not started reading.
+        # Otherwise another window's batch can force a second read of each one.
+        versions.update((f.scope, f) for f in self.folders())
+        current = versions[folder.scope]
+        if not current.path:
+            self._seen.pop(folder.scope, None)
+            self._known[folder.scope] = current
+            return 1, None
+        self._known[folder.scope] = current
+        _, health = self._scan_folder(current, fresh=True)
+        return 1, health
+
+    def _scan(self, *, retry: bool) -> Scan:
         failed: list[BillingScope] = []
         details: list[SourceHealth] = []
-        updated = 0
-        active = [f for f in self.folders() if f.path]
-        for removed in set(self._seen).difference(active):
-            del self._seen[removed]
-        for folder in active:
+        versions = {f.scope: f for f in self.folders()}
+        updated = set()
+        for scope in tuple(versions):
+            folder = versions[scope]
+            if scope in self._known and self._known[scope] != folder:
+                updated.add(scope)
+            self._known[scope] = folder
+            if not folder.path:
+                self._seen.pop(scope, None)
+                continue
             try:
-                changed, health = self._scan_folder(folder)
+                changed, health = self._attempt(folder, versions, retry=retry)
             except Exception:
-                failed.append(folder.scope)
-                previous = self._seen.get(folder)
+                failed.append(scope)
+                previous = self._seen.get(scope)
                 last = previous.health.latest if previous else None
                 warning = "Read failed. Saved data kept. Retrying in 30s."
-                health = SourceHealth(folder.scope, last, (warning,))
+                health = SourceHealth(scope, last, (warning,))
             else:
-                updated += changed
-            details.append(health)
-        return Scan(updated, tuple(failed), tuple(details))
+                if changed:
+                    updated.add(scope)
+            if health:
+                details.append(health)
+        return Scan(len(updated), tuple(failed), tuple(details))
