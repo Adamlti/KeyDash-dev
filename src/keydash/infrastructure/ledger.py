@@ -20,9 +20,11 @@ from keydash.domain import (
     KeyRef,
     LedgerEntry,
     Observation,
+    ReportKey,
     ReportLink,
     ReportVersion,
     RequestId,
+    Snapshot,
     StaleChoiceError,
     StaleReportError,
     Totals,
@@ -602,6 +604,143 @@ class Ledger:
                 FROM requests r JOIN keys k ON k.id = r.key_id ORDER BY r.rowid""",
             )
             return [_entry(row) for row in rows]
+
+
+class ReportLedger(Ledger):
+    """Separate provider snapshots from local usage and imported bills."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS report_keys (
+                    id TEXT PRIMARY KEY, provider TEXT NOT NULL,
+                    name TEXT NOT NULL COLLATE NOCASE, mask TEXT NOT NULL,
+                    revision INTEGER NOT NULL, checked TEXT, active INTEGER NOT NULL,
+                    removal_pending INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(provider, name)
+                ) STRICT;
+                CREATE TABLE IF NOT EXISTS credit_snapshots (
+                    id TEXT NOT NULL REFERENCES report_keys(id), day TEXT NOT NULL,
+                    daily INTEGER NOT NULL, weekly INTEGER, monthly INTEGER,
+                    total INTEGER, remaining INTEGER, PRIMARY KEY(id, day)
+                ) STRICT;
+            """)
+
+    def report_keys(self) -> list[ReportKey]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM report_keys ORDER BY rowid")
+            return [
+                ReportKey(
+                    KeyId(identity),
+                    provider,
+                    name,
+                    mask,
+                    rev,
+                    datetime.fromisoformat(at) if at else None,
+                    bool(active),
+                    bool(pending),
+                )
+                for identity, provider, name, mask, rev, at, active, pending in rows
+            ]
+
+    def reserve_report_key(self, key: ReportKey) -> None:
+        with self._connect() as db:
+            try:
+                db.execute(
+                    "INSERT INTO report_keys VALUES (?,?,?,?,0,NULL,0,1)",
+                    (key.id, key.provider, key.name, key.mask),
+                )
+            except sqlite3.IntegrityError:
+                message = "That label is already in use. Choose another."
+                raise InputError(message) from None
+
+    @contextmanager
+    def reserved_key(self, key: ReportKey) -> Iterator[None]:
+        # A second window must not finish cleanup while the vault write is
+        # in flight. The inactive reservation is durable even after a crash.
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(
+                "SELECT 1 FROM report_keys WHERE id=? AND revision=0 "
+                "AND active=0 AND removal_pending=1",
+                (key.id,),
+            ).fetchone()
+            if not current:
+                message = "Connection cancelled before saving."
+                raise StaleReportError(message)
+            yield
+
+    def activate_report_key(self, key: ReportKey) -> None:
+        with self._connect() as db:
+            result = db.execute(
+                "UPDATE report_keys SET active=1, removal_pending=0 "
+                "WHERE id=? AND revision=0 AND active=0 AND removal_pending=1",
+                (key.id,),
+            )
+            if not result.rowcount:
+                message = "Connection was cancelled in another window."
+                raise StaleReportError(message)
+
+    def cancel_reservation(self, key: ReportKey) -> None:
+        with self._connect() as db:
+            db.execute(
+                "DELETE FROM report_keys WHERE id=? AND active=0 AND checked IS NULL",
+                (key.id,),
+            )
+
+    def stop_reports(self, key: ReportKey) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE report_keys SET active=0, removal_pending=1, "
+                "revision=revision+1 "
+                "WHERE id=? AND (active=1 OR removal_pending=1)",
+                (key.id,),
+            )
+
+    def confirm_key_removal(self, key: ReportKey) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE report_keys SET removal_pending=0 WHERE id=? AND active=0",
+                (key.id,),
+            )
+
+    def save_snapshot(self, key: ReportKey, data: Snapshot, at: datetime) -> None:
+        with self._connect() as db:
+            result = db.execute(
+                "UPDATE report_keys SET revision=revision+1, checked=? "
+                "WHERE id=? AND provider=? AND revision=? AND active=1",
+                (at.isoformat(), key.id, key.provider, key.revision),
+            )
+            if not result.rowcount:
+                message = "Connection changed in another window. Refresh to review."
+                raise StaleReportError(message)
+            db.execute(
+                """INSERT INTO credit_snapshots VALUES (?,?,?,?,?,?,?)
+                   ON CONFLICT(id,day) DO UPDATE SET daily=excluded.daily,
+                   weekly=excluded.weekly, monthly=excluded.monthly,
+                   total=excluded.total, remaining=excluded.remaining""",
+                (
+                    key.id,
+                    data.day.isoformat(),
+                    data.daily,
+                    data.weekly,
+                    data.monthly,
+                    data.total,
+                    data.remaining,
+                ),
+            )
+
+    def snapshots(self, identity: KeyId) -> list[Snapshot]:
+        with self._connect() as db:
+            return [
+                Snapshot(date.fromisoformat(day), daily, weekly, monthly, total, left)
+                for day, daily, weekly, monthly, total, left in db.execute(
+                    "SELECT day,daily,weekly,monthly,total,remaining "
+                    "FROM credit_snapshots WHERE id=? ORDER BY day",
+                    (identity,),
+                )
+            ]
 
 
 def _entry(row: sqlite3.Row) -> LedgerEntry:

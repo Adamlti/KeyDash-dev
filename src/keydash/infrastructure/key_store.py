@@ -44,6 +44,14 @@ def identify(value: str) -> str:
     raise InputError(message)
 
 
+def permits_reports(secret: Secret, provider: str) -> bool:
+    return (
+        isinstance(secret, _Credential)
+        and provider == secret.provider == "OpenRouter"
+        and identify(secret._value) == provider
+    )
+
+
 def capture(
     read: Callable[[], str],
     clear: Callable[[], None],
@@ -97,6 +105,14 @@ class KeyStore:
 
     def remove(self, identity: KeyId) -> None:
         _protect(lambda: self._backend.delete_password(_service(identity), identity))
+
+    def remove_if_present(self, identity: KeyId) -> None:
+        def remove() -> None:
+            target = _service(identity)
+            if self._backend.get_password(target, identity) is not None:
+                self._backend.delete_password(target, identity)
+
+        _protect(remove)
 
     def verify_disposable(self) -> None:
         """Explicit packaging check. Touch only a fresh, probe-specific target."""

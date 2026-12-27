@@ -34,6 +34,8 @@ class MemoryVault:
         return value
 
     def delete_password(self, service, identity):
+        if self.fail == "delete":
+            raise OSError
         del self.values[service, identity]
 
 

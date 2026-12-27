@@ -54,3 +54,9 @@ jobs:
 
       - name: Inspect the archive
         run: python scripts/verify_archive.py
+
+      - name: Build the optional read-only edition
+        run: python -m PyInstaller --noconfirm --clean KeydashReports.spec
+
+      - name: Inspect the read-only edition
+        run: python -m scripts.verify_reports

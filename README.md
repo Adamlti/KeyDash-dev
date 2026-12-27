@@ -2,7 +2,18 @@
 
 [![Windows verification](https://github.com/Adamlti/KeyDash-dev/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/Adamlti/KeyDash-dev/actions/workflows/windows.yml)
 
-**Track API usage and spending offline on Windows.** Keydash charts daily requests, input and output tokens, and reported USD charges for OpenAI, Anthropic and Gemini.
+**Track AI usage and spending on Windows.** Choose the offline dashboard or the optional read-only edition. Neither sends prompts.
+
+| Edition | What it can read |
+| --- | --- |
+| `Keydash.exe` | Local app logs, saved history and imported reports. Runs entirely offline. |
+| `KeydashReports.exe` | The same local sources plus per-key spending from OpenRouter when you explicitly connect a standard key. |
+
+**Using Gemini?** A regular Gemini key cannot retrieve historical usage or remaining quota. Open **Provider reports → Gemini** in the read-only edition for local tracking options. [What each provider makes available](docs/provider-reports.md)
+
+### Offline dashboard
+
+Keydash charts daily requests, input and output tokens, and reported USD charges for OpenAI, Anthropic and Gemini.
 
 Choose **Local apps** to collect usage from Codex, Claude Code, Gemini CLI or your own app’s local logs. Keydash checks linked folders at startup, on **Refresh** and every 30 seconds while open. It never asks for API keys, sends prompts, contacts providers or intercepts traffic.
 
@@ -29,6 +40,8 @@ python -m pip install --require-hashes -r requirements.txt
 $env:PYTHONPATH = "$PWD\src"
 python -m keydash.main
 ```
+
+For the optional read-only interface, run `python -m scripts.start_reports` in the same environment. [Build and verify the read-only edition](docs/provider-reports.md#build-on-windows).
 
 ### Try the sample
 

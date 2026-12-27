@@ -196,6 +196,28 @@ class BillingScope:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportKey:
+    id: KeyId
+    provider: str
+    name: str
+    mask: str
+    revision: int = 0
+    checked: datetime | None = None
+    active: bool = True
+    removal_pending: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    day: date
+    daily: int
+    weekly: int | None
+    monthly: int | None
+    total: int | None
+    remaining: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class DailyCharge:
     day: date
     micros: int

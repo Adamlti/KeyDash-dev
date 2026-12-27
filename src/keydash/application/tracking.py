@@ -27,6 +27,7 @@ from keydash.domain import (
     KeyId,
     ReportLink,
     ReportVersion,
+    Snapshot,
     StaleReportError,
     Totals,
     TrackingHistory,
@@ -45,12 +46,14 @@ MAX_FIELD = 15
 class Source:
     scope: BillingScope
     identity: KeyId | None = None
+    connection: KeyId | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Series:
     usage: dict[date, Totals]
     charges: dict[date, int]
+    snapshot: Snapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

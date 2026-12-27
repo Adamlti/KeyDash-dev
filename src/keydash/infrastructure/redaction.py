@@ -9,12 +9,14 @@ _LOG = logging.getLogger("keydash")
 
 
 _CREDENTIAL = re.compile(
-    r"test-key-not-real-|(?:sk-|AIza|AQ\.)[\w.-]+|\bBearer\s+", re.I,
+    r"test-key-not-real-|(?:sk-|AIza|AQ\.)[\w.-]+|\bBearer\s+",
+    re.I,
 )
 ADMIN_KEY = re.compile(r"sk-(?:ant-)?admin")
 KEY_FORMATS = {
+    "OpenRouter": re.compile(r"sk-or-v1-[a-zA-Z0-9_-]{16,}", re.ASCII),
     "Anthropic": re.compile(r"sk-ant-[\w-]{16,}", re.ASCII),
-    "OpenAI": re.compile(r"sk-(?!ant-)[\w-]{16,}", re.ASCII),
+    "OpenAI": re.compile(r"sk-(?!ant-|or-)[\w-]{16,}", re.ASCII),
     "Gemini": re.compile(r"(?:AIza|AQ\.)[\w.-]{16,}", re.ASCII),
 }
 

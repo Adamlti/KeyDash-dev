@@ -219,6 +219,12 @@ def _display(
 
 
 class TrackerWindow(QWidget):
+    no_files = "No billing or usage reports linked."
+    badge = "Offline only"
+    empty_note = "Your data stays on this device. No API key is needed."
+    welcome = "OpenAI, Anthropic or Gemini   ·   Local files only"
+    start_message = "Link a folder in Local apps or import a report."
+
     def __init__(self, service: Tracker) -> None:
         super().__init__()
         self.tracker = service
@@ -333,7 +339,7 @@ class TrackerWindow(QWidget):
                 noun = "file" if result.checked == 1 else "files"
                 self.status.setText(f"{result.checked} {noun} refreshed at {stamp}")
             else:
-                self.status.setText("No billing or usage reports linked.")
+                self.status.setText(self.no_files)
         finally:
             self.refresh.setEnabled(True)
         self.reload(self.source.currentData())
@@ -350,7 +356,7 @@ class TrackerWindow(QWidget):
         panel.setSpacing(14)
         self.message = label("", "title")
         panel.addWidget(self.message)
-        panel.addWidget(label("OpenAI, Anthropic or Gemini   ·   Local files only"))
+        panel.addWidget(label(self.welcome))
         return frame
 
     def _header(self) -> QHBoxLayout:
@@ -364,7 +370,7 @@ class TrackerWindow(QWidget):
         self.apps.changed.connect(self.update_app)
         self.apps.checked.connect(self.update_freshness)
         top.addWidget(self.apps.status)
-        top.addWidget(label("Offline only", "badge"))
+        top.addWidget(label(self.badge, "badge"))
         top.addWidget(self.apps.button)
         self.import_button = QPushButton("Import CSV")
         self.import_button.setToolTip("Import a CSV, JSON or NDJSON report")
@@ -419,12 +425,12 @@ class TrackerWindow(QWidget):
             chart.hide()
         self.message.setText(message)
         self.empty.show()
-        self.note.setText("Your data stays on this device. No API key is needed.")
+        self.note.setText(self.empty_note)
 
     def select(self) -> None:
         source = self.source.currentData()
         if not source:
-            self.clear("Link a folder in Local apps or import a report.")
+            self.clear(self.start_message)
             return
         try:
             self.series = self.tracker.read(source)
@@ -433,7 +439,11 @@ class TrackerWindow(QWidget):
             return
         dates = self.series.usage.keys() | self.series.charges.keys()
         if not dates:
-            self.clear("No local activity saved for this source.")
+            self.clear(
+                "No spending report saved yet."
+                if source.connection
+                else "No local activity saved for this source.",
+            )
             self.update_freshness()
             return
         with QSignalBlocker(self.period.end):
@@ -521,14 +531,17 @@ def verify_window(service: Tracker) -> bool:
     return app.exec() == 0
 
 
-def launch(factory: Callable[[Path], Tracker]) -> int:
+def launch(
+    factory: Callable[[Path], Tracker],
+    window_type: type[TrackerWindow] = TrackerWindow,
+) -> int:
     app = QApplication([])
     app.setApplicationName("Keydash")
     location = QStandardPaths.StandardLocation.AppLocalDataLocation
     directory = Path(QStandardPaths.writableLocation(location))
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        window = TrackerWindow(factory(directory / "demo.db"))
+        window = window_type(factory(directory / "demo.db"))
     except Exception:
         QMessageBox.critical(None, "Keydash", "Could not open local storage.")
         return 1

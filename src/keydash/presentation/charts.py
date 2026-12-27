@@ -58,6 +58,7 @@ class Bars(QWidget):
     def __init__(self, *, currency: bool = False) -> None:
         super().__init__()
         self.currency = currency
+        self.in_credits = False
         self.points: list[Point] = []
         self.dates: list[date] = []
         self.setMouseTracking(True)
@@ -77,6 +78,11 @@ class Bars(QWidget):
             self._hover(event)
         return super().event(event)
 
+    def _value(self, pair: tuple[int, int]) -> str:
+        if self.in_credits:
+            return money(pair[0]).removeprefix("$")
+        return money(pair[0]) if self.currency else f"{sum(pair):,}"
+
     def _hover(self, event) -> None:
         if not self.points:
             return
@@ -85,7 +91,7 @@ class Bars(QWidget):
         pair = self.points[i]
         amount = "No report" if self.currency else "Unknown"
         if pair is not None:
-            amount = money(pair[0]) if self.currency else f"{sum(pair):,}"
+            amount = self._value(pair)
             if pair[1]:
                 amount += f"  ·  {pair[0]:,} in / {pair[1]:,} out"
         self.setToolTip(f"{self.dates[i]:%d %b %Y}   ·   {amount}")
@@ -116,7 +122,7 @@ class Bars(QWidget):
                 caption = self.dates[i].strftime("%d %b")
                 self._caption(painter, max(24, x), self.height() - 24, caption)
             if pair and sum(pair) and len(self.points) <= WEEK and step > CAPTION_WIDTH:
-                text = money(pair[0]) if self.currency else f"{sum(pair):,}"
+                text = self._value(pair)
                 y = zero - max(0, sum(pair) * scale) - 21
                 self._caption(painter, x, max(0, y), text)
 

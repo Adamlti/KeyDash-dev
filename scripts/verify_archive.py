@@ -61,6 +61,8 @@ def validate_offline(modules: list[str]) -> None:
         "httpx",
         "httpcore",
         "keydash.infrastructure.http",
+        "keydash.application.connections",
+        "keydash.presentation.reports",
         "keydash.adapters",
         "keydash.application.simulation",
         "keydash.application.services",
@@ -74,14 +76,13 @@ def validate_offline(modules: list[str]) -> None:
             raise SystemExit(message)
 
 
-def main() -> None:
+def inspect_archive(exe: Path, listing: Path) -> list[str]:
     reader = import_module("PyInstaller.archive.readers").CArchiveReader
-    package = reader(str(EXE))
+    package = reader(str(exe))
     files = {PureWindowsPath(item).as_posix(): item for item in package.toc}
     with ZipFile(BytesIO(package.extract("base_library.zip"))) as library:
         nested = library.namelist()
     modules = sorted(package.open_embedded_archive("PYZ.pyz").toc)
-    listing = Path("build/evidence/archive.txt")
     listing.parent.mkdir(exist_ok=True, parents=True)
     lines = [
         *sorted(files),
@@ -106,7 +107,6 @@ def main() -> None:
         else:
             data.append(name)
     validate_assets(data, nested)
-    validate_offline(modules)
     required = {
         "PySide6/plugins/platforms/qwindows.dll",
         "tzdata/zoneinfo/America/Los_Angeles",
@@ -125,6 +125,12 @@ def main() -> None:
     print(f"{len(files)} entries, {len(nested)} ZIP members, {len(modules)} modules")
     print("Verified Qt, Windows Vault, Pacific timezone and pinned public CA roots.")
     print("No private environment, database, log, key or screenshot files found.")
+    return modules
+
+
+def main() -> None:
+    modules = inspect_archive(EXE, Path("build/evidence/archive.txt"))
+    validate_offline(modules)
     print("Offline tracker present. Provider clients, HTTPX and simulator absent.")
     print(f"SHA256 {sha256(EXE.read_bytes()).hexdigest()}")
 
